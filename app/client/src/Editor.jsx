@@ -21,7 +21,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
     audio: has("mic-audio_normalized.m4a") ? "normalized" : "original",
     x: project.camera?.x ?? 0.72, y: project.camera?.y ?? 0.04, w: project.camera?.w ?? 0.25,
     radius: 4, mirror: project.camera?.mirror ?? false, shape: "rect",
-    zoom: 1, fx: 0.5, fy: 0.5, cuts: [],
+    zoom: 1, fx: 0.5, fy: 0.5, cuts: [], fulls: [], fade: 0.5,
   };
   const fit = (c) => {
     const w = clamp(c.w, 0.08, c.shape === "circle" ? Math.min(1, sh / sw) : 1);
@@ -152,9 +152,30 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
   const v = project.extractedBytes;
   const audioSrc = cfg.audio === "normalized" ? `/media/${project.name}/mic-audio_normalized.m4a?v=${v}` : `/api/preview-audio/${project.name}`;
   const circle = cfg.shape === "circle";
+  // Full-screen camera ranges: p = 0 is the bubble, 1 is full screen, smoothstep in between (same maths as `compose --fulls`)
+  const progress = (t) => {
+    if (cfg.camera === "none") return 0;
+    for (const r of cfg.fulls) {
+      if (t < r.start || t >= r.end) continue;
+      const d = Math.min(cfg.fade, (r.end - r.start) / 2);
+      const u = d < 0.02 ? 1 : Math.min(1, (t - r.start) / d, (r.end - t) / d);
+      return u * u * (3 - 2 * u);
+    }
+    return 0;
+  };
+  const p = progress(time);
+  const lerp = (a, b) => a + (b - a) * p;
   // which part of the camera frame is shown (same maths as `compose --cam-zoom/--cam-fx/--cam-fy`)
-  const kw = (circle ? Math.min(cw, ch) : cw) / cfg.zoom, kh = (circle ? Math.min(cw, ch) : ch) / cfg.zoom;
-  const cropX = clamp(cfg.fx * cw - kw / 2, 0, cw - kw), cropY = clamp(cfg.fy * ch - kh / 2, 0, ch - kh);
+  const kw0 = (circle ? Math.min(cw, ch) : cw) / cfg.zoom, kh0 = (circle ? Math.min(cw, ch) : ch) / cfg.zoom;
+  const cx0 = clamp(cfg.fx * cw - kw0 / 2, 0, cw - kw0), cy0 = clamp(cfg.fy * ch - kh0 / 2, 0, ch - kh0);
+  const kwF = Math.min(cw, (ch * sw) / sh), khF = (kwF * sh) / sw; // full screen: cover the screen, centred on the focus point
+  const cxF = clamp(cfg.fx * cw - kwF / 2, 0, cw - kwF), cyF = clamp(cfg.fy * ch - khF / 2, 0, ch - khF);
+  const kw = lerp(kw0, kwF), kh = lerp(kh0, khF), cropX = lerp(cx0, cxF), cropY = lerp(cy0, cyF);
+  // the camera box in fractions of the stage, and its corner radius (as a fraction of the stage width)
+  const h0 = camH(cfg.w, cfg.shape);
+  const bx = lerp(cfg.x, 0), by = lerp(cfg.y, 0), bw = lerp(cfg.w, 1), bh = lerp(h0, 1);
+  const R0 = circle ? 0 : Math.min((cfg.radius / 100) * cfg.w, cfg.w / 2, (h0 * sh) / sw / 2);
+  const R = ((circle ? Math.min(bw, (bh * sh) / sw) / 2 : R0)) * (1 - p);
   const camStyle = {
     position: "absolute", maxWidth: "none", objectFit: "fill", width: `${(cw / kw) * 100}%`, height: `${(ch / kh) * 100}%`,
     left: `${(-(cfg.mirror ? cw - kw - cropX : cropX) / kw) * 100}%`, top: `${(-cropY / kh) * 100}%`, transform: cfg.mirror ? "scaleX(-1)" : "none",
@@ -170,7 +191,11 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
           {cfg.camera !== "none" && (
             <div
               className="cam"
-              style={{ left: `${cfg.x * 100}%`, top: `${cfg.y * 100}%`, width: `${cfg.w * 100}%`, aspectRatio: circle ? "1 / 1" : `${cw} / ${ch}`, borderRadius: circle ? "50%" : `${cfg.radius}% / ${(cfg.radius * cw) / ch}%` }}
+              style={{
+                left: `${bx * 100}%`, top: `${by * 100}%`, width: `${bw * 100}%`, height: `${bh * 100}%`,
+                borderRadius: `${(R / bw) * 100}% / ${((R * sw) / sh / bh) * 100}%`,
+                ...(p > 0 ? { pointerEvents: "none", boxShadow: "none" } : null),
+              }}
               onPointerDown={drag("move")}
               onClick={(e) => e.stopPropagation()}
             >
@@ -199,7 +224,8 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
           }}
           onPlay={() => setPlay(true)} onPause={() => { if (pendingTime.current == null) setPlay(false); }} onEnded={() => setPlay(false)}
         />
-        <Timeline project={project} duration={duration} time={time} cuts={cfg.cuts} onSeek={seek} onCuts={(cuts) => update({ cuts })} />
+        <Timeline project={project} duration={duration} time={time} cuts={cfg.cuts} fulls={cfg.fulls} fade={cfg.fade} hasCamera={cfg.camera !== "none"}
+          onSeek={seek} onCuts={(cuts) => update({ cuts })} onFulls={(fulls) => update({ fulls })} onFade={(fade) => update({ fade })} />
         <p className="muted">Click the video or press Space to play/pause, ←/→ to skip 5 s. Drag the camera to move it, drag its corner handle to resize.</p>
       </div>
 
@@ -305,7 +331,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
               {lastJob.status === "failed" && <span> {lastJob.log.trim().split("\n").slice(-2).join(" ")}</span>}
             </p>
           )}
-          <p className="muted">Writes extracted/{project.name}/composed.mp4 with the selected camera, audio, position, size, shape and cuts. {saved ? "Settings saved." : "Saving…"}</p>
+          <p className="muted">Writes extracted/{project.name}/composed.mp4 with the selected camera, audio, position, size, shape, cuts and full-screen camera ranges. {saved ? "Settings saved." : "Saving…"}</p>
         </section>
       </div>
     </div>

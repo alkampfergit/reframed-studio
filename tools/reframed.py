@@ -227,6 +227,58 @@ def keep_segments(ts, te, cuts):
     return segs
 
 
+def merge_ranges(rs):
+    out = []
+    for s, e in sorted(rs):
+        if out and s <= out[-1][1] + 0.01:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e])
+    return [tuple(r) for r in out]
+
+
+def subtract_cuts(s, e, cuts):
+    """[s, e] minus the cut ranges (all on the same clock) -> list of (start, end) pieces longer than 20 ms."""
+    out, cur = [], s
+    for cs, ce in sorted(cuts):
+        cs, ce = max(cs, s), min(ce, e)
+        if ce <= cs:
+            continue
+        if cs - cur > 0.02:
+            out.append((cur, cs))
+        cur = max(cur, ce)
+    if e - cur > 0.02:
+        out.append((cur, e))
+    return out
+
+
+def plan_pieces(length, cuts, fulls, fade):
+    """Split [0, length] into pieces (start, end, mode, window_start, window_len) with mode in
+    pip / grow / hold / shrink, dropping the cut parts. All times are relative to the trim start."""
+    modes = []  # (start, end, mode, wstart, wlen)
+    cur = 0.0
+    for fs, fe in merge_ranges([(max(a, 0.0), min(b, length)) for a, b in fulls if b > a]):
+        if fe - fs < 0.02:
+            continue
+        d = min(max(fade, 0.0), (fe - fs) / 2)
+        if fs - cur > 0.0:
+            modes.append((cur, fs, "pip", 0.0, 0.0))
+        if d >= 0.02:
+            modes += [(fs, fs + d, "grow", fs, d), (fs + d, fe - d, "hold", 0.0, 0.0), (fe - d, fe, "shrink", fe - d, d)]
+        else:
+            modes.append((fs, fe, "hold", 0.0, 0.0))
+        cur = fe
+    if length - cur > 0.0:
+        modes.append((cur, length, "pip", 0.0, 0.0))
+    pieces = []
+    for s, e, m, ws_, wl in modes:
+        if e - s < 0.001:
+            continue
+        for a, b in subtract_cuts(s, e, cuts):
+            pieces.append((a, b, m, ws_, wl))
+    return pieces
+
+
 def cmd_compose(a):
     import time
     frm = Path(a.frm)
@@ -251,11 +303,28 @@ def cmd_compose(a):
     mask = None
     inputs = [*hw, *t, "-i", str(frm / "screen.mp4")]
 
-    # 1) picture-in-picture -> [vfull]
+    # plan the timeline: cut parts are dropped, full-screen camera ranges get grow / hold / shrink pieces
+    length = te - ts
+    cuts = [tuple(float(v) for v in c.split("-")) for c in a.cuts.split(",") if c] if a.cuts else []
+    fulls = [tuple(float(v) for v in c.split("-")) for c in a.fulls.split(",") if c] if a.fulls else []
+    use_full = bool(fulls) and not a.no_webcam
+    pieces = plan_pieces(length, [(max(cs - ts, 0.0), ce - ts) for cs, ce in cuts if ce > ts],
+                         [(fs - ts, fe - ts) for fs, fe in fulls] if use_full else [], a.fade)
+    if not pieces:
+        sys.exit("nothing left to export: the cuts cover the whole recording")
+    total = sum(pb - pa for pa, pb, *_ in pieces)
+    simple = not cuts and not use_full
+    n_pip = sum(1 for p_ in pieces if p_[2] == "pip")
+    n_hold = sum(1 for p_ in pieces if p_[2] == "hold")
+    n_tr = sum(1 for p_ in pieces if p_[2] in ("grow", "shrink"))
+    g = []  # filtergraph statements
+
+    # 1) picture-in-picture -> [vfull]; for full-screen ranges also the geometry of the camera box
+    geo = None
     if a.no_webcam:
         inputs += [*t, "-i", str(audio)]
         ai = 1
-        graph = f"[0:v]{pre}[vfull]"
+        g.append(f"[0:v]{pre}[vfull]")
     else:
         cam = frm / (a.webcam or "webcam.mp4")
         if not cam.exists():  # allow a processed webcam next to the package
@@ -268,41 +337,110 @@ def cmd_compose(a):
         radius = cw / 2 if circle else min(max(a.cam_radius, 0) * cw, cw / 2, chh / 2)
         chain = ""
         zoom = max(a.cam_zoom, 1)
+        kw0, kh0, cx0, cy0 = ws, hs, 0, 0
         if circle or zoom > 1:  # crop: zoom + focus point choose which part of the camera frame is shown
-            kw = int((min(ws, hs) if circle else ws) / zoom) // 2 * 2
-            kh = int((min(ws, hs) if circle else hs) / zoom) // 2 * 2
-            cx = int(min(max(a.cam_fx * ws - kw / 2, 0), ws - kw))
-            cy = int(min(max(a.cam_fy * hs - kh / 2, 0), hs - kh))
-            chain = f"crop={kw}:{kh}:{cx}:{cy},"
+            kw0 = int((min(ws, hs) if circle else ws) / zoom) // 2 * 2
+            kh0 = int((min(ws, hs) if circle else hs) / zoom) // 2 * 2
+            cx0 = int(min(max(a.cam_fx * ws - kw0 / 2, 0), ws - kw0))
+            cy0 = int(min(max(a.cam_fy * hs - kh0 / 2, 0), hs - kh0))
+            chain = f"crop={kw0}:{kh0}:{cx0}:{cy0},"
         chain += f"scale={cw}:{chh}" + (",hflip" if a.mirror else "")
         inputs += [*hw, *t, "-i", str(cam), *t, "-i", str(audio)]
         ai = 2
-        if radius >= 1:  # rounded corners / circle: alpha mask rendered once, then merged per frame
-            mask = make_mask(cw, chh, radius)
-            inputs += ["-loop", "1", "-i", str(mask)]
-            graph = (f"[1:v]{chain},format=yuva420p[c];[3:v]format=gray[m];[c][m]alphamerge[cam];"
-                     f"[0:v]{pre}[scr];[scr][cam]overlay={x}:{y}[vfull]")
-        else:
-            graph = f"[1:v]{chain}[cam];[0:v]{pre}[scr];[scr][cam]overlay={x}:{y}[vfull]"
+        extra = n_hold + n_tr
+        cam_src = "[1:v]"
+        if extra and n_pip:
+            g.append(f"[1:v]split={extra + 1}[camP]" + "".join(f"[camX{i}]" for i in range(extra)))
+            cam_src = "[camP]"
+        elif extra:
+            g.append(f"[1:v]split={extra}" + "".join(f"[camX{i}]" for i in range(extra)))
+        scr_label = "[scr]"
+        scr_outs = (["[scr]"] if n_pip else []) + [f"[scrX{i}]" for i in range(n_tr)]
+        if len(scr_outs) > 1:
+            g.append(f"[0:v]{pre},split={len(scr_outs)}" + "".join(scr_outs))
+        elif scr_outs:
+            g.append(f"[0:v]{pre}{scr_outs[0]}")
+        if n_pip:
+            if radius >= 1:  # rounded corners / circle: alpha mask rendered once, then merged per frame
+                mask = make_mask(cw, chh, radius)
+                inputs += ["-loop", "1", "-i", str(mask)]
+                g.append(f"{cam_src}{chain},format=yuva420p[c];[3:v]format=gray[m];[c][m]alphamerge[cam];"
+                         f"{scr_label}[cam]overlay={x}:{y}[vfull]")
+            else:
+                g.append(f"{cam_src}{chain}[cam];{scr_label}[cam]overlay={x}:{y}[vfull]")
+        # full-screen geometry in the (mirrored) camera frame: cover the screen, centred on the focus point
+        fxm = 1 - a.cam_fx if a.mirror else a.cam_fx
+        kwf = min(ws, hs * sw / sh)
+        khf = kwf * sh / sw
+        geo = dict(
+            W=sw, H=sh, ws=ws, hs=hs, x0=x, y0=y, w0=cw, h0=chh, R0=radius, circle=circle,
+            k0=(kw0, kh0, (ws - kw0 - cx0) if a.mirror else cx0, cy0),
+            kf=(kwf, khf, min(max(fxm * ws - kwf / 2, 0), ws - kwf), min(max(a.cam_fy * hs - khf / 2, 0), hs - khf)),
+        )
 
-    # 2) cuts: keep the segments between the cut ranges and join them
-    cuts = [tuple(float(v) for v in c.split("-")) for c in a.cuts.split(",") if c] if a.cuts else []
-    segs = keep_segments(ts, te, cuts)
-    if not segs:
-        sys.exit("nothing left to export: the cuts cover the whole recording")
-    total = sum(e2 - s2 for s2, e2 in segs)
-    if cuts:
-        n = len(segs)
-        graph += (f";[vfull]split={n}" + "".join(f"[vs{i}]" for i in range(n)) +
-                  f";[{ai}:a]asplit={n}" + "".join(f"[as{i}]" for i in range(n)))
-        for i, (s2, e2) in enumerate(segs):
-            graph += (f";[vs{i}]trim={s2:.3f}:{e2:.3f},setpts=PTS-STARTPTS[v{i}]"
-                      f";[as{i}]atrim={s2:.3f}:{e2:.3f},asetpts=PTS-STARTPTS[a{i}]")
-        graph += ";" + "".join(f"[v{i}][a{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=1[vc][ac]"
-        vlabel, amap = "[vc]", "[ac]"
-    else:
+    # 2) pieces: each piece is trimmed from the right source and joined with concat
+    def lerp(p0, p1):
+        return f"({p0:.3f}+({p1 - p0:.3f})*ld(1))"
+
+    def anim(tv, tau0, d, grow, parts, final):
+        """ffmpeg expression: progress P (0 = bubble, 1 = full screen, smoothstep) is kept in ld(1)."""
+        u = f"clip(({tv}+{tau0:.4f})/{d:.4f},0,1)" if grow else f"clip(1-({tv}+{tau0:.4f})/{d:.4f},0,1)"
+        return (f"st(0,{u});st(1,ld(0)*ld(0)*(3-2*ld(0)));" + "".join(f"st({i},{e});" for i, e in parts) + final)
+
+    def trans_graph(k, pa, pb, mode, wst, wl, ci, si):
+        gm, W, H = geo, geo["W"], geo["H"]
+        grow, tau0 = mode == "grow", pa - wst
+        box = [(2, lerp(gm["x0"], 0)), (3, lerp(gm["y0"], 0)), (4, lerp(gm["w0"], W)), (5, lerp(gm["h0"], H))]
+        radius_expr = "(min(ld(4),ld(5))/2*(1-ld(1)))" if gm["circle"] else f"({gm['R0']:.3f}*(1-ld(1)))"
+        crop = [(7, lerp(gm["k0"][0], gm["kf"][0])), (8, lerp(gm["k0"][1], gm["kf"][1])),
+                (9, lerp(gm["k0"][2], gm["kf"][2])), (10, lerp(gm["k0"][3], gm["kf"][3]))]
+        trimv = f"trim={pa:.3f}:{pb:.3f},setpts=PTS-STARTPTS"
+        flip = "hflip," if a.mirror else ""
+        sw_expr = anim("t", tau0, wl, grow, [box[2], crop[0]], f"trunc({gm['ws']}*ld(4)/ld(7)/2)*2")
+        sh_expr = anim("t", tau0, wl, grow, [box[3], crop[1]], f"trunc({gm['hs']}*ld(5)/ld(8)/2)*2")
+        ox = anim("t", tau0, wl, grow, [box[0], box[2], crop[0], crop[2]], "ld(2)-ld(9)*ld(4)/ld(7)")
+        oy = anim("t", tau0, wl, grow, [box[1], box[3], crop[1], crop[3]], "ld(3)-ld(10)*ld(5)/ld(8)")
+        mk = anim("T", tau0, wl, grow, box + [(6, radius_expr)],
+                  "255*clip(ld(6)-hypot(max(abs(X+0.5-ld(2)-ld(4)/2)-(ld(4)/2-ld(6)),0),"
+                  "max(abs(Y+0.5-ld(3)-ld(5)/2)-(ld(5)/2-ld(6)),0))+0.5,0,1)")
+        return (f"[scrX{si}]{trimv},format=yuv420p,split=3[sa{k}][sb{k}][sc{k}];"
+                f"[camX{ci}]{trimv},{flip}scale=w='{sw_expr}':h='{sh_expr}':eval=frame[cs{k}];"
+                f"[sa{k}][cs{k}]overlay=x='{ox}':y='{oy}'[ov{k}];"
+                f"[sb{k}]format=gray,geq=lum='{mk}'[mk{k}];"
+                f"[ov{k}]format=yuv420p[ovf{k}];[ovf{k}][mk{k}]alphamerge[ova{k}];"
+                f"[sc{k}][ova{k}]overlay=0:0,setsar=1,format=yuv420p[v{k}]")
+
+    def hold_graph(k, pa, pb, ci):
+        gm = geo
+        kwf, khf, cxf, cyf = gm["kf"]
+        kwi, khi = int(kwf) // 2 * 2, int(khf) // 2 * 2
+        cxi, cyi = int(min(max(cxf, 0), gm["ws"] - kwi)), int(min(max(cyf, 0), gm["hs"] - khi))
+        return (f"[camX{ci}]trim={pa:.3f}:{pb:.3f},setpts=PTS-STARTPTS,{'hflip,' if a.mirror else ''}"
+                f"crop={kwi}:{khi}:{cxi}:{cyi},scale={gm['W']}:{gm['H']},fps={a.fps or 60},setsar=1,format=yuv420p[v{k}]")
+
+    n = len(pieces)
+    if simple:
         vlabel, amap = "[vfull]", f"{ai}:a"
-    graph += f";{vlabel}{post}[v]"
+    else:
+        if n_pip:
+            g.append(f"[vfull]split={n_pip}" + "".join(f"[vp{i}]" for i in range(n_pip)))
+        g.append(f"[{ai}:a]asplit={n}" + "".join(f"[as{i}]" for i in range(n)))
+        ip = ih = it = 0
+        for k, (pa, pb, mode, wst, wl) in enumerate(pieces):
+            if mode == "pip":
+                g.append(f"[vp{ip}]trim={pa:.3f}:{pb:.3f},setpts=PTS-STARTPTS[v{k}]")
+                ip += 1
+            elif mode == "hold":
+                g.append(hold_graph(k, pa, pb, ih + it))  # cam branches are numbered hold-first-come order below
+                ih += 1
+            else:
+                g.append(trans_graph(k, pa, pb, mode, wst, wl, ih + it, it))
+                it += 1
+            g.append(f"[as{k}]atrim={pa:.3f}:{pb:.3f},asetpts=PTS-STARTPTS[a{k}]")
+        g.append("".join(f"[v{i}][a{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=1[vc][ac]")
+        vlabel, amap = "[vc]", "[ac]"
+    g.append(f"{vlabel}{post}[v]")
+    graph = ";".join(g)
 
     cmd = ["ffmpeg", "-y", "-hide_banner", "-v", "warning", "-nostats", "-progress", "pipe:1", *inputs,
            "-filter_complex", graph, "-map", "[v]", "-map", amap, *encoder_args(a, ow, oh),
@@ -314,7 +452,7 @@ def cmd_compose(a):
         if mask:
             mask.unlink(missing_ok=True)
     dt = time.time() - t0
-    print(f"wrote {out}: {ow}x{oh}, {total:.1f}s of video ({len(segs)} segment(s)), {out.stat().st_size / 1e6:.1f} MB "
+    print(f"wrote {out}: {ow}x{oh}, {total:.1f}s of video ({len(pieces)} piece(s)), {out.stat().st_size / 1e6:.1f} MB "
           f"in {dt:.1f}s ({total / max(dt, 1e-6):.1f}x realtime)", file=sys.stderr)
 
 
@@ -355,6 +493,8 @@ def main():
     s.add_argument("--cam-fx", type=float, default=0.5, help="horizontal focus point 0-1 (used when zoomed or circle)")
     s.add_argument("--cam-fy", type=float, default=0.5, help="vertical focus point 0-1 (used when zoomed or circle)")
     s.add_argument("--cuts", default="", help="ranges to remove, in seconds: 'start-end,start-end'")
+    s.add_argument("--fulls", default="", help="ranges where the camera goes full screen, in seconds: 'start-end,start-end'")
+    s.add_argument("--fade", type=float, default=0.5, help="duration in seconds of the bubble <-> full screen transition")
     s.add_argument("--height", type=int, default=0, help="output height, e.g. 1080 or 720 (0 = same as the recording)")
     s.add_argument("--fps", type=int, default=0, help="output frame rate (0 = same as the recording)")
     s.add_argument("--codec", choices=["h264", "hevc"], default="h264")

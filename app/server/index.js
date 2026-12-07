@@ -96,6 +96,10 @@ app.get("/api/editor/:project", (req, res) => {
   if (!known(req.params.project)) return res.status(404).end();
   res.json(readEditor(req.params.project));
 });
+const ranges = (v) => (Array.isArray(v) ? v : []).slice(0, 500)
+  .map((c) => ({ start: num(c?.start, 0, 1e6, NaN), end: num(c?.end, 0, 1e6, NaN) }))
+  .filter((c) => c.end > c.start)
+  .sort((a, b2) => a.start - b2.start);
 app.put("/api/editor/:project", (req, res) => {
   const project = req.params.project;
   if (!known(project)) return res.status(404).end();
@@ -107,10 +111,9 @@ app.put("/api/editor/:project", (req, res) => {
     radius: num(b.radius, 0, 50, 4), mirror: !!b.mirror,
     shape: b.shape === "circle" ? "circle" : "rect",
     zoom: num(b.zoom, 1, 4, 1), fx: num(b.fx, 0, 1, 0.5), fy: num(b.fy, 0, 1, 0.5),
-    cuts: (Array.isArray(b.cuts) ? b.cuts : []).slice(0, 500)
-      .map((c) => ({ start: num(c?.start, 0, 1e6, NaN), end: num(c?.end, 0, 1e6, NaN) }))
-      .filter((c) => c.end > c.start)
-      .sort((a, b2) => a.start - b2.start),
+    cuts: ranges(b.cuts),
+    fulls: ranges(b.fulls), // ranges where the camera is shown full screen
+    fade: num(b.fade, 0, 3, 0.5), // seconds for the bubble <-> full screen transition
   };
   fs.mkdirSync(path.dirname(editorFile(project)), { recursive: true });
   fs.writeFileSync(editorFile(project), JSON.stringify(cfg, null, 2));
@@ -207,6 +210,9 @@ function buildArgs({ command, project, options = {} }) {
           "--cam-shape", ed.shape === "circle" ? "circle" : "rect", "--cam-radius", String(num(ed.radius, 0, 50, 0) / 100),
           "--cam-zoom", String(num(ed.zoom, 1, 4, 1)), "--cam-fx", String(num(ed.fx, 0, 1, 0.5)), "--cam-fy", String(num(ed.fy, 0, 1, 0.5)));
         if (ed.cuts?.length) args.push("--cuts", ed.cuts.map((c) => `${c.start.toFixed(3)}-${c.end.toFixed(3)}`).join(","));
+        if (ed.camera !== "none" && ed.fulls?.length) {
+          args.push("--fulls", ed.fulls.map((c) => `${c.start.toFixed(3)}-${c.end.toFixed(3)}`).join(","), "--fade", String(num(ed.fade, 0, 3, 0.5)));
+        }
       }
       if (options.useBlurred) {
         if (!fs.existsSync(blur)) throw new Error("webcam_blurred.mp4 missing, run blur-bg first");

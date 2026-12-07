@@ -101,6 +101,7 @@ python3 tools/reframed.py compose My-Recording.frm \
     --audio  extracted/My-Recording/mic-audio_normalized.m4a \
     --cam-shape circle --cam-zoom 1.5 --fps 30 --height 1080 \
     --cuts "26.3-39.5,131.7-137.0" \
+    --fulls "50-80" --fade 0.5 \
     -o final.mp4
 ```
 
