@@ -26,6 +26,7 @@ See `AGENTS.md` for the `.frm` package format, measured performance numbers and 
 | `app/server/index.js` | Express API, job runner, media server |
 | `app/client/src/App.jsx` | Shell: project list, Editor/Tools tabs, job polling |
 | `app/client/src/Editor.jsx` | Player + picture-in-picture + settings + export dialog |
+| `app/client/src/Annotations.jsx` | Annotation layer (SVG rectangles/arrows + HTML text), drawing / move / resize |
 | `app/client/src/Timeline.jsx` | Waveform, selection, cuts, full-screen camera ranges |
 | `.claude/skills/reframed/SKILL.md` | Skill wrapping the CLI |
 
@@ -41,6 +42,8 @@ Plain Python 3.9, standard library only, except `blur-bg` (imports cv2/mediapipe
   1. screen `[0:v]` -> optional `fps=N` first (fewer frames for everything after it)
   2. camera `[1:v]` -> optional `crop` (zoom / focus point; square when circle) -> `scale` -> optional `hflip`
      -> optional alpha mask (`make_mask` renders a rounded-rect/circle PNG once; `alphamerge`) -> `overlay` => `[vfull]`
+  2a. annotations: `render_annotations` (Pillow) draws each group into a transparent PNG; the PNGs are looped inputs
+      overlaid on the screen with `enable=between(t,..)` and a 0.2 s alpha fade, before the zoom (so they zoom with it)
   2b. zooms: the screen stream goes through `zoompan` (z/x/y are smoothstep expressions of `it`, summed over the ranges)
       before anything else, so the camera bubble / full-screen camera are composited on top of the zoomed screen
   3. `plan_pieces`: the timeline is split into pieces (`pip`, `grow`, `hold`, `shrink`) minus the cuts; each piece is
@@ -79,7 +82,7 @@ and `options.export` (`height`, `fps`, `codec`, `quality`, `encoder`).
   Tools view = one section per CLI command plus preview tabs and job log.
 - `Editor.jsx`: state object `cfg` = exactly what is saved in `editor.json`:
   `camera` (`none|webcam.mp4|webcam_blurred.mp4`), `audio` (`original|normalized`), `x, y, w`, `shape` (`rect|circle`),
-  `radius`, `zoom, fx, fy` (camera crop), `mirror`, `cuts: [{start, end}]`, `fulls: [{start, end}]` (full-screen camera ranges), `fade` (transition seconds, 0-3), `zooms: [{start, end, x, y, w}]` (screen zoom: region top-left and width as fractions of the screen, aspect ratio locked, ranges never overlap), `zfade`. Autosaved (400 ms debounce).
+  `radius`, `zoom, fx, fy` (camera crop), `mirror`, `cuts: [{start, end}]`, `fulls: [{start, end}]` (full-screen camera ranges), `fade` (transition seconds, 0-3), `zooms: [{start, end, x, y, w}]` (screen zoom: region top-left and width as fractions of the screen, aspect ratio locked, ranges never overlap), `zfade`, `annotations: [{id, start, end, items: [rect|arrow|text]}]` (a group shares one time range; coordinates are fractions of the screen, line widths in screen px). Autosaved (400 ms debounce).
   - Playback: three media elements. The `<audio>` is the master clock; the muted screen and camera
     `<video>`s are slaved in a requestAnimationFrame loop (drift < 0.4 s -> playbackRate nudge, else seek).
     Cut ranges are skipped by jumping the audio clock.

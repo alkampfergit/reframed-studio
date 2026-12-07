@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { uid } from "./Annotations.jsx";
 
 const fmtT = (t = 0) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -14,7 +15,7 @@ export const mergeCuts = (cuts) => {
   return out;
 };
 
-export default function Timeline({ project, duration, time, cuts, fulls, fade, hasCamera, zooms, zfade, activeZoom, onSeek, onCuts, onFulls, onFade, onZooms, onZFade, onActiveZoom }) {
+export default function Timeline({ project, duration, time, cuts, fulls, fade, hasCamera, zooms, zfade, activeZoom, onSeek, onCuts, onFulls, onFade, onZooms, onZFade, onActiveZoom, anns, activeAnn, onAnns, onActiveAnn }) {
   const [peaks, setPeaks] = useState(null);
   const [zoom, setZoom] = useState(1);
   const [sel, setSel] = useState(null); // {a, b} seconds
@@ -156,6 +157,57 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
     onZooms(zooms.filter((_, j) => j !== i));
     onActiveZoom(activeZoom === i ? null : activeZoom > i ? activeZoom - 1 : activeZoom);
   };
+  // ---- annotation lane: groups may overlap in time, so they are packed into rows ----
+  const placed = [], rowEnd = [];
+  for (const g of [...anns].sort((p, q) => p.start - q.start)) {
+    let row = rowEnd.findIndex((e) => e <= g.start);
+    if (row < 0) row = rowEnd.length;
+    rowEnd[row] = g.end;
+    placed.push({ g, row });
+  }
+  const laneRows = Math.max(1, rowEnd.length);
+  const bandLabel = (g) => {
+    const n = (k) => g.items.filter((i) => i.type === k).length;
+    const parts = [n("rect") && `▭${n("rect")}`, n("arrow") && `➚${n("arrow")}`, n("text") && `T${n("text")}`].filter(Boolean);
+    return parts.length ? parts.join(" ") : "empty";
+  };
+  const addAnn = () => {
+    if (!sel || sel.b - sel.a < 0.2) return;
+    const g = { id: uid(), start: +sel.a.toFixed(3), end: +sel.b.toFixed(3), items: [] };
+    onAnns([...anns, g]);
+    onActiveAnn(g.id);
+    setSel(null);
+  };
+  const removeAnn = (id) => {
+    onAnns(anns.filter((g) => g.id !== id));
+    if (activeAnn === id) onActiveAnn(null);
+  };
+  const dragBand = (g, mode) => (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const t0 = timeAt(e.clientX), g0 = { ...g };
+    let moved = false;
+    dragging.current = true;
+    const mv = (ev) => {
+      const dt = timeAt(ev.clientX) - t0;
+      if (!moved && Math.abs(ev.clientX - e.clientX) < 4) return;
+      moved = true;
+      let { start, end } = g0;
+      if (mode === "l") start = clamp(g0.start + dt, 0, g0.end - MIN);
+      else if (mode === "r") end = clamp(g0.end + dt, g0.start + MIN, total);
+      else { const len = g0.end - g0.start, s0 = clamp(g0.start + dt, 0, total - len); start = s0; end = s0 + len; }
+      onAnns(anns.map((x) => (x.id === g.id ? { ...x, start: +start.toFixed(3), end: +end.toFixed(3) } : x)));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", mv);
+      window.removeEventListener("pointerup", up);
+      dragging.current = false;
+      if (!moved) { onActiveAnn(g.id === activeAnn && mode === "m" ? null : g.id); if (mode === "m") onSeek(g.start); }
+    };
+    window.addEventListener("pointermove", mv);
+    window.addEventListener("pointerup", up);
+  };
   const removeFull = (c) => onFulls(fulls.filter((x) => x !== c));
 
   useEffect(() => {
@@ -163,6 +215,7 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
       if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
       if (sel && (e.key === "x" || e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); cut(); }
       if (sel && e.key === "z") { e.preventDefault(); addZoom(); }
+      if (sel && e.key === "a") { e.preventDefault(); addAnn(); }
       if (sel && hasCamera && e.key === "f") { e.preventDefault(); addFull(); }
       if (e.key === "Escape") setSel(null);
     };
@@ -175,6 +228,7 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
       <div className="tlbar">
         <b>Timeline</b>
         <button disabled={!sel} onClick={cut}>Cut selection</button>
+        <button disabled={!sel} onClick={addAnn} title="Add rectangles, arrows and text over the selection (key A)">Add annotation</button>
         <button disabled={!sel} onClick={addZoom} title="Zoom into a part of the screen in the selection (key Z)">Zoom screen</button>
         <button disabled={!sel || !hasCamera} onClick={addFull} title="Show the camera full screen in the selection (key F)">Full-screen camera</button>
         <button className="tab" disabled={!sel} onClick={() => onSeek(sel.a)}>Go to start</button>
@@ -183,7 +237,8 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
         <label className="vol">Zoom<input type="range" min="1" max="40" step="0.5" value={zoom} onChange={(e) => setZoom(+e.target.value)} /></label>
       </div>
       <div className="tlscroll" ref={scrollRef}>
-        <div className="tlinner" ref={innerRef} style={{ width: `${zoom * 100}%` }} onPointerDown={down}>
+        <div className="tlinner" ref={innerRef} style={{ width: `${zoom * 100}%` }}>
+          <div className="tlwave" onPointerDown={down}>
           <canvas ref={canvasRef} />
           {cuts.map((c, i) => (
             <div key={i} className="tlcut" style={{ left: pct(c.start), width: `calc(${pct(c.end)} - ${pct(c.start)})` }} title={`Cut ${fmtT(c.start)} – ${fmtT(c.end)}`}>
@@ -209,9 +264,37 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
               <span className="edge l" onPointerDown={dragEdge("sel", 0, "l")} /><span className="edge r" onPointerDown={dragEdge("sel", 0, "r")} />
             </div>
           )}
-          <div className="tlhead" style={{ left: pct(time) }} />
           {!peaks && <span className="muted tlmsg">Loading waveform…</span>}
+          </div>
+          <div className="tlann" style={{ height: laneRows * 24 + 6 }} title="Annotations">
+            {!anns.length && <span className="muted tlmsg">Annotations: select a range above and press “Add annotation”</span>}
+            {placed.map(({ g, row }) => (
+              <div
+                key={g.id}
+                className={"tlband" + (g.id === activeAnn ? " active" : "") + (g.items.length ? "" : " empty")}
+                style={{ left: pct(g.start), width: `calc(${pct(g.end)} - ${pct(g.start)})`, top: row * 24 + 3 }}
+                title={`${g.items.length} item(s) ${fmtT(g.start)} – ${fmtT(g.end)} (drag to move, drag edges to resize)`}
+                onPointerDown={dragBand(g, "m")}
+              >
+                <span className="edge l" onPointerDown={dragBand(g, "l")} /><span className="edge r" onPointerDown={dragBand(g, "r")} />
+                <span className="lbl">{bandLabel(g)}</span>
+                <button title="Remove this annotation group" onPointerDown={(e) => e.stopPropagation()} onClick={() => removeAnn(g.id)}>✕</button>
+              </div>
+            ))}
+          </div>
+          <div className="tlhead" style={{ left: pct(time) }} />
         </div>
+      </div>
+      <div className="cutlist">
+        <span className="muted">Annotations:</span>
+        {anns.map((g) => (
+          <span key={g.id} className={"chip ann" + (g.id === activeAnn ? " active" : "")}>
+            <a onClick={() => { onActiveAnn(g.id === activeAnn ? null : g.id); onSeek(g.start); }} title="Edit this group">{fmtT(g.start)} – {fmtT(g.end)} · {bandLabel(g)}</a>
+            <button title="Remove" onClick={() => removeAnn(g.id)}>✕</button>
+          </span>
+        ))}
+        {anns.length === 0 && <span className="muted">none</span>}
+        {anns.length > 0 && <button className="tab" onClick={() => { onAnns([]); onActiveAnn(null); }}>Remove all</button>}
       </div>
       <div className="cutlist">
         <span className="muted">Zoom:</span>

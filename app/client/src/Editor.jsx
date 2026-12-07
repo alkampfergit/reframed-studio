@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import Timeline from "./Timeline.jsx";
+import AnnotationLayer, { COLORS, uid } from "./Annotations.jsx";
 
 const fmtT = (t = 0) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -21,7 +22,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
     audio: has("mic-audio_normalized.m4a") ? "normalized" : "original",
     x: project.camera?.x ?? 0.72, y: project.camera?.y ?? 0.04, w: project.camera?.w ?? 0.25,
     radius: 4, mirror: project.camera?.mirror ?? false, shape: "rect",
-    zoom: 1, fx: 0.5, fy: 0.5, cuts: [], fulls: [], fade: 0.5, zooms: [], zfade: 0.6,
+    zoom: 1, fx: 0.5, fy: 0.5, cuts: [], fulls: [], fade: 0.5, zooms: [], zfade: 0.6, annotations: [],
   };
   const fit = (c) => {
     const w = clamp(c.w, 0.08, c.shape === "circle" ? Math.min(1, sh / sw) : 1);
@@ -34,7 +35,14 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
   const [saved, setSaved] = useState(true);
-  const [activeZoom, setActiveZoom] = useState(null); // index of the zoom range whose area is being edited
+  const [activeZoom, setActiveZoomRaw] = useState(null); // index of the zoom range whose area is being edited
+  const [activeAnn, setActiveAnnRaw] = useState(null);   // id of the annotation group being edited
+  const [activeItem, setActiveItem] = useState(null);    // id of the selected annotation item
+  const [tool, setTool] = useState(null);                // rect | arrow | text while drawing a new item
+  const [annStyle, setAnnStyle] = useState({ color: "#ef4444", lw: 4, fill: false, size: 0.05, bg: true });
+  const setActiveZoom = (i) => { setActiveZoomRaw(i); if (i != null) { setActiveAnnRaw(null); setTool(null); } };
+  const setActiveAnn = (id) => { setActiveAnnRaw(id); setActiveItem(null); if (id != null) setActiveZoomRaw(null); };
+  const delItemRef = useRef(() => {});
   const [exportOpen, setExportOpen] = useState(false);
   const [ex, setEx] = useState(loadExport);
   const setExport = (k) => (e) => {
@@ -114,7 +122,9 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
 
   useEffect(() => {
     const key = (e) => {
-      if (["INPUT", "BUTTON", "SELECT"].includes(e.target.tagName)) return;
+      if (["INPUT", "BUTTON", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+      if (e.key === "Delete" || e.key === "Backspace") delItemRef.current(e);
+      if (e.key === "Escape") { setTool(null); setActiveItem(null); }
       if (e.code === "Space") { e.preventDefault(); toggle(); }
       if (e.code === "ArrowLeft") seek(audioRef.current.currentTime - 5);
       if (e.code === "ArrowRight") seek(audioRef.current.currentTime + 5);
@@ -165,9 +175,28 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
     return 0;
   };
   const editingZoom = activeZoom != null && !playing && cfg.zooms[activeZoom] ? cfg.zooms[activeZoom] : null;
+  const selGroup = cfg.annotations.find((g) => g.id === activeAnn);
+  const selItem = selGroup?.items.find((i) => i.id === activeItem);
+  const annEditing = !playing && (selGroup || tool) ? (selGroup ? selGroup.id : "new") : null; // while editing, the whole screen is shown
+  const setGroups = (fn) => setCfg((c) => ({ ...c, annotations: fn(c.annotations) }));
+  const annAdd = (item) => {
+    let gid = selGroup?.id;
+    if (!gid) { // no group yet: start one at the playhead
+      gid = uid();
+      const g = { id: gid, start: +time.toFixed(3), end: +Math.min(duration || time + 3, time + 3).toFixed(3), items: [item] };
+      setGroups((gs) => [...gs, g]);
+      setActiveAnnRaw(gid);
+    } else setGroups((gs) => gs.map((g) => (g.id === gid ? { ...g, items: [...g.items, item] } : g)));
+    return gid;
+  };
+  const annPatch = (gid, id, patch) => setGroups((gs) => gs.map((g) => (g.id !== gid ? g : { ...g, items: g.items.map((i) => (i.id === id ? { ...i, ...patch } : i)) })));
+  const annRemove = (gid, id) => { setGroups((gs) => gs.map((g) => (g.id !== gid ? g : { ...g, items: g.items.filter((i) => i.id !== id) }))); setActiveItem((a) => (a === id ? null : a)); };
+  delItemRef.current = (e) => { if (selItem && !playing) { e.preventDefault(); annRemove(selGroup.id, selItem.id); } };
+  const setStyle = (patch) => { setAnnStyle((st) => ({ ...st, ...patch })); if (selItem) annPatch(selGroup.id, selItem.id, patch); };
+  const sv = (k) => selItem?.[k] ?? annStyle[k];
   // Screen zoom (same maths as `compose --zooms`): window = crop of the screen, aspect ratio unchanged
   const zoomState = () => {
-    if (editingZoom) return { cw: 1, cx: 0, cy: 0 }; // while choosing the area the whole screen is shown
+    if (editingZoom || annEditing) return { cw: 1, cx: 0, cy: 0 }; // while choosing the area the whole screen is shown
     for (const r of cfg.zooms) {
       if (time < r.start || time >= r.end) continue;
       const d = Math.max(Math.min(cfg.zfade, (r.end - r.start) / 2), 0.02);
@@ -224,6 +253,10 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
         <div className="stage" ref={stageRef} style={{ aspectRatio: `${sw} / ${sh}`, maxWidth: `calc(72vh * ${sw / sh})` }} onClick={toggle}>
           <div className="zoomwrap" style={zoomStyle}>
             <video ref={screenRef} className="screen" muted playsInline preload="auto" src={`/media/${project.name}/screen.mp4`} />
+            <AnnotationLayer
+              groups={cfg.annotations} time={time} sw={sw} sh={sh} editing={annEditing} selected={activeItem} tool={tool} style={annStyle}
+              onSelect={setActiveItem} onPatch={annPatch} onAdd={annAdd} onRemove={annRemove} onTool={setTool}
+            />
           </div>
           {editingZoom && (
             <div className="zoomrect" style={{ left: `${editingZoom.x * 100}%`, top: `${editingZoom.y * 100}%`, width: `${editingZoom.w * 100}%`, height: `${editingZoom.w * 100}%` }}
@@ -270,6 +303,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
         />
         <Timeline project={project} duration={duration} time={time} cuts={cfg.cuts} fulls={cfg.fulls} fade={cfg.fade} hasCamera={cfg.camera !== "none"}
           zooms={cfg.zooms} zfade={cfg.zfade} activeZoom={activeZoom} onZooms={(zooms) => update({ zooms })} onZFade={(zfade) => update({ zfade })} onActiveZoom={setActiveZoom}
+          anns={cfg.annotations} activeAnn={activeAnn} onAnns={(annotations) => update({ annotations })} onActiveAnn={setActiveAnn}
           onSeek={seek} onCuts={(cuts) => update({ cuts })} onFulls={(fulls) => update({ fulls })} onFade={(fade) => update({ fade })} />
         <p className="muted">Click the video or press Space to play/pause, ←/→ to skip 5 s. Drag the camera to move it, drag its corner handle to resize.</p>
       </div>
@@ -316,6 +350,35 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
           )}
           <label className="check"><input type="checkbox" checked={cfg.mirror} onChange={(e) => update({ mirror: e.target.checked })} /> Mirror camera</label>
           <button className="tab" onClick={() => update({ x: defaults.x, y: defaults.y, w: defaults.w, mirror: defaults.mirror, shape: "rect", zoom: 1, fx: 0.5, fy: 0.5 })}>Reset to Reframed layout</button>
+        </section>
+        <section>
+          <h2>Annotations</h2>
+          <div className="corners">
+            {[["rect", "Rectangle"], ["arrow", "Arrow"], ["text", "Text"]].map(([k, l]) => (
+              <button key={k} className={"tab" + (tool === k ? " active" : "")} onClick={() => { setTool(tool === k ? null : k); setActiveZoomRaw(null); }}>{l}</button>
+            ))}
+          </div>
+          {selGroup ? (
+            <p className="muted">Group {fmtT(selGroup.start)} – {fmtT(selGroup.end)}: {selGroup.items.length} item(s) share this duration. Pick a tool and drag on the video to add more; click an item to move or resize it.</p>
+          ) : (
+            <p className="muted">Pick a tool and draw on the video (it starts a group at the playhead), or select a range on the timeline and press “Add annotation”. Items in the same group appear and disappear together.</p>
+          )}
+          <div className="swatches">
+            {COLORS.map((c) => <button key={c} className={"swatch" + (sv("color") === c ? " on" : "")} style={{ background: c }} onClick={() => setStyle({ color: c })} title={c} />)}
+          </div>
+          {(!selItem || selItem.type !== "text") && <label>Line width ({sv("lw")} px)<input type="range" min="1" max="16" step="1" value={sv("lw")} onChange={(e) => setStyle({ lw: +e.target.value })} /></label>}
+          {(!selItem || selItem.type === "rect") && <label className="check"><input type="checkbox" checked={!!sv("fill")} onChange={(e) => setStyle({ fill: e.target.checked })} /> Rectangle: light fill</label>}
+          {(!selItem || selItem.type === "text") && (
+            <>
+              <label>Text size ({Math.round(sv("size") * 100)}% of height)<input type="range" min="0.02" max="0.2" step="0.005" value={sv("size")} onChange={(e) => setStyle({ size: +e.target.value })} /></label>
+              <label className="check"><input type="checkbox" checked={sv("bg") !== false} onChange={(e) => setStyle({ bg: e.target.checked })} /> Text: background box</label>
+            </>
+          )}
+          {selItem?.type === "text" && <textarea key={selItem.id} autoFocus rows={3} value={selItem.text} onChange={(e) => annPatch(selGroup.id, selItem.id, { text: e.target.value })} />}
+          <div className="corners">
+            <button className="tab" disabled={!selItem} onClick={() => annRemove(selGroup.id, selItem.id)}>Delete item</button>
+            <button className="tab" disabled={!selGroup} onClick={() => setActiveAnn(null)}>Done</button>
+          </div>
         </section>
         <section>
           <h2>Screen zoom</h2>
@@ -389,7 +452,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
               {lastJob.status === "failed" && <span> {lastJob.log.trim().split("\n").slice(-2).join(" ")}</span>}
             </p>
           )}
-          <p className="muted">Writes extracted/{project.name}/composed.mp4 with the selected camera, audio, position, size, shape, cuts, full-screen camera ranges and screen zooms. {saved ? "Settings saved." : "Saving…"}</p>
+          <p className="muted">Writes extracted/{project.name}/composed.mp4 with the selected camera, audio, position, size, shape, cuts, full-screen camera ranges, screen zooms and annotations. {saved ? "Settings saved." : "Saving…"}</p>
         </section>
       </div>
     </div>

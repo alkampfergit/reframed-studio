@@ -112,6 +112,21 @@ const zoomRanges = (v) => {
   for (let i = 1; i < out.length; i++) out[i].start = Math.max(out[i].start, out[i - 1].end); // ranges must not overlap
   return out.filter((r) => r.end - r.start > 0.05);
 };
+// Annotation groups: {id, start, end, items: [rect | arrow | text]}; coordinates are fractions of the screen.
+const colour = (c) => (/^#[0-9a-f]{6}$/i.test(c) ? c : "#ef4444");
+const annotationItem = (it) => {
+  const id = String(it?.id || Math.random().toString(36).slice(2, 10)).replace(/[^\w-]/g, "").slice(0, 24);
+  const base = { id, color: colour(it?.color), lw: num(it?.lw, 1, 30, 4) };
+  if (it?.type === "rect") return { ...base, type: "rect", x: num(it.x, -1, 2, 0), y: num(it.y, -1, 2, 0), w: num(it.w, 0, 3, 0.1), h: num(it.h, 0, 3, 0.1), fill: !!it.fill };
+  if (it?.type === "arrow") return { ...base, type: "arrow", x1: num(it.x1, -1, 2, 0), y1: num(it.y1, -1, 2, 0), x2: num(it.x2, -1, 2, 0.1), y2: num(it.y2, -1, 2, 0.1) };
+  if (it?.type === "text") return { ...base, type: "text", x: num(it.x, -1, 2, 0), y: num(it.y, -1, 2, 0), text: String(it.text ?? "").slice(0, 300), size: num(it.size, 0.015, 0.3, 0.05), bg: it.bg !== false };
+  return null;
+};
+const annotationGroups = (v) => (Array.isArray(v) ? v : []).slice(0, 300).map((g) => ({
+  id: String(g?.id || Math.random().toString(36).slice(2, 10)).replace(/[^\w-]/g, "").slice(0, 24),
+  start: num(g?.start, 0, 1e6, NaN), end: num(g?.end, 0, 1e6, NaN),
+  items: (Array.isArray(g?.items) ? g.items : []).slice(0, 60).map(annotationItem).filter(Boolean),
+})).filter((g) => g.end > g.start).sort((a, b2) => a.start - b2.start);
 app.put("/api/editor/:project", (req, res) => {
   const project = req.params.project;
   if (!known(project)) return res.status(404).end();
@@ -128,6 +143,7 @@ app.put("/api/editor/:project", (req, res) => {
     fade: num(b.fade, 0, 3, 0.5), // seconds for the bubble <-> full screen transition
     zooms: zoomRanges(b.zooms), // screen zoom: region x, y (top-left) and w (width), all fractions of the screen; aspect ratio locked
     zfade: num(b.zfade, 0, 3, 0.6), // seconds for zooming in / out
+    annotations: annotationGroups(b.annotations),
   };
   fs.mkdirSync(path.dirname(editorFile(project)), { recursive: true });
   fs.writeFileSync(editorFile(project), JSON.stringify(cfg, null, 2));
@@ -224,6 +240,7 @@ function buildArgs({ command, project, options = {} }) {
           "--cam-shape", ed.shape === "circle" ? "circle" : "rect", "--cam-radius", String(num(ed.radius, 0, 50, 0) / 100),
           "--cam-zoom", String(num(ed.zoom, 1, 4, 1)), "--cam-fx", String(num(ed.fx, 0, 1, 0.5)), "--cam-fy", String(num(ed.fy, 0, 1, 0.5)));
         if (ed.cuts?.length) args.push("--cuts", ed.cuts.map((c) => `${c.start.toFixed(3)}-${c.end.toFixed(3)}`).join(","));
+        if (ed.annotations?.some((g) => g.items.length)) args.push("--annotations", editorFile(project));
         if (ed.zooms?.length) {
           args.push("--zooms", ed.zooms.map((z) => [z.start, z.end, z.x, z.y, z.w].map((n) => n.toFixed(4)).join("-")).join(","),
             "--zoom-fade", String(num(ed.zfade, 0, 3, 0.6)));

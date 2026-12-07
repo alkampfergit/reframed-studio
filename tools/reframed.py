@@ -10,7 +10,7 @@ Subcommands:
 
 Requires: ffmpeg/ffprobe on PATH. blur-bg also needs: python3 -m venv tools/.venv && tools/.venv/bin/pip install -r tools/requirements.txt
 """
-import argparse, json, shutil, subprocess, sys
+import argparse, json, math, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 TRACKS = ("screen.mp4", "webcam.mp4", "mic-audio.m4a")
@@ -227,6 +227,71 @@ def keep_segments(ts, te, cuts):
     return segs
 
 
+FONT_FILES = ["/System/Library/Fonts/Helvetica.ttc", "/System/Library/Fonts/HelveticaNeue.ttc",
+              "/Library/Fonts/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"]
+
+
+def _rgba(color, alpha=255):
+    c = str(color).lstrip("#")
+    return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), alpha)
+
+
+def render_annotations(items, W, H, path):
+    """Draw rectangles / arrows / text (coordinates are fractions of the screen, line widths in screen pixels)
+    into a transparent PNG of the screen size. Same geometry as the editor preview (Annotations.jsx)."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        sys.exit("annotations need Pillow: tools/.venv/bin/pip install -r tools/requirements.txt")
+    S = 2  # supersampling for anti-aliased edges
+    img = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+    for it in items:
+        layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        col, lw = _rgba(it.get("color", "#ef4444")), max(1, round(float(it.get("lw", 4)) * S))
+        kind = it.get("type")
+        if kind == "rect":
+            x0, y0 = it["x"] * W * S, it["y"] * H * S
+            x1, y1 = x0 + it["w"] * W * S, y0 + it["h"] * H * S
+            if it.get("fill"):
+                d.rectangle([x0, y0, x1, y1], fill=_rgba(it.get("color", "#ef4444"), 46))
+            d.rectangle([x0, y0, x1, y1], outline=col, width=lw)
+        elif kind == "arrow":
+            x1, y1, x2, y2 = it["x1"] * W * S, it["y1"] * H * S, it["x2"] * W * S, it["y2"] * H * S
+            ln = max(math.hypot(x2 - x1, y2 - y1), 1e-6)
+            ux, uy = (x2 - x1) / ln, (y2 - y1) / ln
+            hl, hw = (lw / S * 4 + 14) * S, (lw / S * 3 + 10) * S
+            hl = min(hl, ln)
+            bx, by = x2 - ux * hl, y2 - uy * hl
+            d.line([x1, y1, bx, by], fill=col, width=lw)
+            d.ellipse([x1 - lw / 2, y1 - lw / 2, x1 + lw / 2, y1 + lw / 2], fill=col)
+            d.polygon([(x2, y2), (bx - uy * hw / 2, by + ux * hw / 2), (bx + uy * hw / 2, by - ux * hw / 2)], fill=col)
+        elif kind == "text":
+            size = float(it.get("size", 0.05)) * H * S
+            font = None
+            for f in FONT_FILES:
+                try:
+                    font = ImageFont.truetype(f, int(size), index=1) if f.endswith(".ttc") else ImageFont.truetype(f, int(size))
+                    break
+                except OSError:
+                    continue
+            font = font or ImageFont.load_default()
+            lines = str(it.get("text", "")).split("\n")
+            asc, desc = font.getmetrics()
+            lh, pad = size * 1.2, size * 0.3
+            tw = max(d.textlength(l, font=font) for l in lines)
+            x0, y0 = it["x"] * W * S, it["y"] * H * S
+            r, g_, b, _ = col
+            if it.get("bg", True):
+                light = (0.299 * r + 0.587 * g_ + 0.114 * b) > 140
+                d.rounded_rectangle([x0, y0, x0 + tw + 2 * pad, y0 + lh * len(lines) + 2 * pad], radius=size * 0.25,
+                                    fill=(0, 0, 0, 153) if light else (255, 255, 255, 217))
+            for i, l in enumerate(lines):
+                d.text((x0 + pad, y0 + pad + i * lh + (lh - (asc + desc)) / 2), l, font=font, fill=col, anchor="la")
+        img = Image.alpha_composite(img, layer)
+    img.resize((W, H), Image.LANCZOS).save(path)
+
+
 def merge_ranges(rs):
     out = []
     for s, e in sorted(rs):
@@ -299,7 +364,7 @@ def cmd_compose(a):
     post = ",".join(([f"scale={ow}:{oh}"] if a.height else []) + ["format=yuv420p"])
     # Drop to the output frame rate first: the hardware encoder (~250 frames/s at 1080p on an M5) is the
     # bottleneck and the screen track is ~69 fps, so every later stage then handles fewer frames.
-    pre = f"fps={a.fps}" if a.fps else "null"
+    pre_fps, pre_zoom = (f"fps={a.fps}" if a.fps else "null"), ""
     # zoom ranges: 'start-end-x-y-w' (seconds; x, y, w = region top-left and width as fractions of the screen, the
     # aspect ratio is the screen's). The screen zooms into the region and back out with a smoothstep transition.
     zooms = [tuple(float(v) for v in z.split("-")) for z in a.zooms.split(",") if z] if a.zooms else []
@@ -314,8 +379,23 @@ def cmd_compose(a):
             zt.append(f"(1-{zw:.5f})*{pz}")
             xt.append(f"{zx:.5f}*{pz}")
             yt.append(f"{zy:.5f}*{pz}")
-        pre = (f"fps={zfps},format=yuv420p,zoompan=z='1/(1-({'+'.join(zt)}))':x='iw*({'+'.join(xt)})':"
-               f"y='ih*({'+'.join(yt)})':d=1:s={sw}x{sh}:fps={zfps}")
+        pre_fps = f"fps={zfps}"
+        pre_zoom = (f"format=yuv420p,zoompan=z='1/(1-({'+'.join(zt)}))':x='iw*({'+'.join(xt)})':"
+                    f"y='ih*({'+'.join(yt)})':d=1:s={sw}x{sh}:fps={zfps}")
+    pre = pre_fps + ("," + pre_zoom if pre_zoom else "")
+    # annotations (rectangles / arrows / text) are drawn onto the screen *before* the zoom, so they zoom with it
+    anns = []
+    if a.annotations:
+        data = json.loads(Path(a.annotations).read_text())
+        for grp in (data.get("annotations", []) if isinstance(data, dict) else data):
+            gs, ge = max(grp["start"] - ts, 0.0), min(grp["end"] - ts, te - ts)
+            if ge - gs >= 0.05 and grp.get("items"):
+                anns.append((gs, ge, grp["items"]))
+    if anns:
+        scr_head, scr_tail = "[sv]", pre_zoom or "null"
+    else:
+        scr_head, scr_tail = "[0:v]", pre
+    ann_pngs = []
     mask = None
     inputs = [*hw, *t, "-i", str(frm / "screen.mp4")]
 
@@ -340,7 +420,7 @@ def cmd_compose(a):
     if a.no_webcam:
         inputs += [*t, "-i", str(audio)]
         ai = 1
-        g.append(f"[0:v]{pre}[vfull]")
+        g.append(f"{scr_head}{scr_tail}[vfull]")
     else:
         cam = frm / (a.webcam or "webcam.mp4")
         if not cam.exists():  # allow a processed webcam next to the package
@@ -373,9 +453,9 @@ def cmd_compose(a):
         scr_label = "[scr]"
         scr_outs = (["[scr]"] if n_pip else []) + [f"[scrX{i}]" for i in range(n_tr)]
         if len(scr_outs) > 1:
-            g.append(f"[0:v]{pre},split={len(scr_outs)}" + "".join(scr_outs))
+            g.append(f"{scr_head}{scr_tail},split={len(scr_outs)}" + "".join(scr_outs))
         elif scr_outs:
-            g.append(f"[0:v]{pre}{scr_outs[0]}")
+            g.append(f"{scr_head}{scr_tail}{scr_outs[0]}")
         if n_pip:
             if radius >= 1:  # rounded corners / circle: alpha mask rendered once, then merged per frame
                 mask = make_mask(cw, chh, radius)
@@ -434,6 +514,20 @@ def cmd_compose(a):
         return (f"[camX{ci}]trim={pa:.3f}:{pb:.3f},setpts=PTS-STARTPTS,{'hflip,' if a.mirror else ''}"
                 f"crop={kwi}:{khi}:{cxi}:{cyi},scale={gm['W']}:{gm['H']},fps={a.fps or 60},setsar=1,format=yuv420p[v{k}]")
 
+    if anns:  # overlay the annotation images (own inputs, looped) with a short fade in / out
+        idx = sum(1 for v_ in inputs if v_ == "-i")
+        prev = "[an0]"
+        g.append(f"[0:v]{pre_fps}[an0]")
+        for k, (gs, ge, items) in enumerate(anns):
+            png = Path(tempfile.mkstemp(suffix=".png", prefix="reframed-ann-")[1])
+            ann_pngs.append(png)
+            render_annotations(items, sw, sh, png)
+            inputs += ["-loop", "1", "-i", str(png)]
+            d = min(0.2, (ge - gs) / 2)
+            g.append(f"[{idx + k}:v]format=rgba,fade=t=in:st={gs:.3f}:d={d:.3f}:alpha=1,fade=t=out:st={ge - d:.3f}:d={d:.3f}:alpha=1[ia{k}]")
+            out_l = "[sv]" if k == len(anns) - 1 else f"[an{k + 1}]"
+            g.append(f"{prev}[ia{k}]overlay=enable='between(t,{gs:.3f},{ge:.3f})'{out_l}")
+            prev = out_l
     n = len(pieces)
     if simple:
         vlabel, amap = "[vfull]", f"{ai}:a"
@@ -465,8 +559,9 @@ def cmd_compose(a):
     try:
         run_progress(cmd, total)
     finally:
-        if mask:
-            mask.unlink(missing_ok=True)
+        for f_ in [mask, *ann_pngs]:
+            if f_:
+                f_.unlink(missing_ok=True)
     dt = time.time() - t0
     print(f"wrote {out}: {ow}x{oh}, {total:.1f}s of video ({len(pieces)} piece(s)), {out.stat().st_size / 1e6:.1f} MB "
           f"in {dt:.1f}s ({total / max(dt, 1e-6):.1f}x realtime)", file=sys.stderr)
@@ -510,6 +605,7 @@ def main():
     s.add_argument("--cam-fy", type=float, default=0.5, help="vertical focus point 0-1 (used when zoomed or circle)")
     s.add_argument("--cuts", default="", help="ranges to remove, in seconds: 'start-end,start-end'")
     s.add_argument("--fulls", default="", help="ranges where the camera goes full screen, in seconds: 'start-end,start-end'")
+    s.add_argument("--annotations", help="JSON file (editor.json) with 'annotations': [{start, end, items: [rect|arrow|text]}]")
     s.add_argument("--zooms", default="", help="screen zoom ranges: 'start-end-x-y-w,...' (x, y, w are fractions of the screen)")
     s.add_argument("--zoom-fade", type=float, default=0.6, help="duration in seconds of the zoom in / zoom out transition")
     s.add_argument("--fade", type=float, default=0.5, help="duration in seconds of the bubble <-> full screen transition")
