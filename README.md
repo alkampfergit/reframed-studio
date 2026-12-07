@@ -102,6 +102,7 @@ python3 tools/reframed.py compose My-Recording.frm \
     --cam-shape circle --cam-zoom 1.5 --fps 30 --height 1080 \
     --cuts "26.3-39.5,131.7-137.0" \
     --fulls "50-80" --fade 0.5 \
+    --zooms "100-120-0.25-0.25-0.4" --zoom-fade 0.6 \
     -o final.mp4
 ```
 

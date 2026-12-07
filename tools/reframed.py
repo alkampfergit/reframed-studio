@@ -300,6 +300,22 @@ def cmd_compose(a):
     # Drop to the output frame rate first: the hardware encoder (~250 frames/s at 1080p on an M5) is the
     # bottleneck and the screen track is ~69 fps, so every later stage then handles fewer frames.
     pre = f"fps={a.fps}" if a.fps else "null"
+    # zoom ranges: 'start-end-x-y-w' (seconds; x, y, w = region top-left and width as fractions of the screen, the
+    # aspect ratio is the screen's). The screen zooms into the region and back out with a smoothstep transition.
+    zooms = [tuple(float(v) for v in z.split("-")) for z in a.zooms.split(",") if z] if a.zooms else []
+    zooms = [(zs - ts, ze - ts, zx, zy, zw) for zs, ze, zx, zy, zw in zooms if ze - zs >= 0.05 and ze > ts and zs < te]
+    if zooms:
+        zfps = a.fps or 60  # zoompan emits one frame per input frame at this rate, so it must match the fps filter
+        zt, xt, yt = [], [], []
+        for zs, ze, zx, zy, zw in zooms:
+            d = max(min(a.zoom_fade, (ze - zs) / 2), 0.02)
+            u = f"clip(min((it-{zs:.4f})/{d:.4f},({ze:.4f}-it)/{d:.4f}),0,1)"
+            pz = f"({u}*{u}*(3-2*{u}))"
+            zt.append(f"(1-{zw:.5f})*{pz}")
+            xt.append(f"{zx:.5f}*{pz}")
+            yt.append(f"{zy:.5f}*{pz}")
+        pre = (f"fps={zfps},format=yuv420p,zoompan=z='1/(1-({'+'.join(zt)}))':x='iw*({'+'.join(xt)})':"
+               f"y='ih*({'+'.join(yt)})':d=1:s={sw}x{sh}:fps={zfps}")
     mask = None
     inputs = [*hw, *t, "-i", str(frm / "screen.mp4")]
 
@@ -494,6 +510,8 @@ def main():
     s.add_argument("--cam-fy", type=float, default=0.5, help="vertical focus point 0-1 (used when zoomed or circle)")
     s.add_argument("--cuts", default="", help="ranges to remove, in seconds: 'start-end,start-end'")
     s.add_argument("--fulls", default="", help="ranges where the camera goes full screen, in seconds: 'start-end,start-end'")
+    s.add_argument("--zooms", default="", help="screen zoom ranges: 'start-end-x-y-w,...' (x, y, w are fractions of the screen)")
+    s.add_argument("--zoom-fade", type=float, default=0.6, help="duration in seconds of the zoom in / zoom out transition")
     s.add_argument("--fade", type=float, default=0.5, help="duration in seconds of the bubble <-> full screen transition")
     s.add_argument("--height", type=int, default=0, help="output height, e.g. 1080 or 720 (0 = same as the recording)")
     s.add_argument("--fps", type=int, default=0, help="output frame rate (0 = same as the recording)")

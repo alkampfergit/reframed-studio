@@ -14,11 +14,13 @@ export const mergeCuts = (cuts) => {
   return out;
 };
 
-export default function Timeline({ project, duration, time, cuts, fulls, fade, hasCamera, onSeek, onCuts, onFulls, onFade }) {
+export default function Timeline({ project, duration, time, cuts, fulls, fade, hasCamera, zooms, zfade, activeZoom, onSeek, onCuts, onFulls, onFade, onZooms, onZFade, onActiveZoom }) {
   const [peaks, setPeaks] = useState(null);
   const [zoom, setZoom] = useState(1);
   const [sel, setSel] = useState(null); // {a, b} seconds
   const [width, setWidth] = useState(0);
+  const [dragEnd, setDragEnd] = useState(0);
+  const [msg, setMsg] = useState('');
   const innerRef = useRef(), canvasRef = useRef(), scrollRef = useRef(), dragging = useRef(false);
 
   useEffect(() => {
@@ -74,6 +76,7 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
 
   const down = (e) => {
     if (e.button !== 0 || !total) return;
+    setMsg('');
     const x0 = e.clientX, t0 = timeAt(x0);
     let dragged = false;
     dragging.current = true;
@@ -93,16 +96,65 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
     window.addEventListener("pointerup", up);
   };
 
+  // drag the left / right edge of a cut, a full-screen range or the current selection
+  const MIN = 0.1;
+  const dragEdge = (kind, idx, edge) => (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragging.current = true;
+    const list = kind === "cut" ? cuts : kind === "full" ? fulls : kind === "zoom" ? zooms : null;
+    const set = kind === "cut" ? onCuts : kind === "full" ? onFulls : onZooms;
+    if (kind === "zoom") onActiveZoom(idx);
+    // zoom ranges must not overlap: they stop at their neighbours
+    const lim = kind === "zoom" ? [idx > 0 ? list[idx - 1].end : 0, idx < list.length - 1 ? list[idx + 1].start : total] : [0, total];
+    const base = kind === "sel" ? sel : list[idx];
+    const lo = kind === "sel" ? "a" : "start", hi = kind === "sel" ? "b" : "end";
+    const apply = (r) => (kind === "sel" ? setSel(r) : set(list.map((x, i) => (i === idx ? r : x))));
+    const move = (ev) => {
+      const t = +clamp(timeAt(ev.clientX), lim[0], lim[1]).toFixed(3);
+      apply(edge === "l" ? { ...base, [lo]: Math.min(t, base[hi] - MIN) } : { ...base, [hi]: Math.max(t, base[lo] + MIN) });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      dragging.current = false;
+      setDragEnd((n) => n + 1); // lets the merge effect run now that the drag is over
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
   const cut = () => {
     if (!sel || sel.b - sel.a < 0.05) return;
     onCuts(mergeCuts([...cuts, { start: +sel.a.toFixed(3), end: +sel.b.toFixed(3) }]));
     setSel(null);
   };
+  useEffect(() => { // overlapping ranges (after a drag) are merged once the drag is over
+    if (dragging.current) return;
+    const m = mergeCuts(cuts), f = mergeCuts(fulls);
+    if (m.length !== cuts.length) onCuts(m);
+    if (f.length !== fulls.length) onFulls(f);
+  }, [cuts, fulls, dragEnd]);
   const restore = (c) => onCuts(cuts.filter((x) => x !== c));
   const addFull = () => {
     if (!sel || sel.b - sel.a < 0.05) return;
     onFulls(mergeCuts([...fulls, { start: +sel.a.toFixed(3), end: +sel.b.toFixed(3) }]));
     setSel(null);
+  };
+  const addZoom = () => {
+    if (!sel || sel.b - sel.a < 0.2) return;
+    const a = +sel.a.toFixed(3), b = +sel.b.toFixed(3);
+    if (zooms.some((z) => a < z.end && b > z.start)) { setMsg("Zoom ranges can't overlap – adjust the selection."); return; }
+    const next = [...zooms, { start: a, end: b, x: 0.25, y: 0.25, w: 0.5 }].sort((p, q) => p.start - q.start);
+    onZooms(next);
+    onActiveZoom(next.findIndex((z) => z.start === a));
+    setSel(null);
+    setMsg("");
+  };
+  const removeZoom = (i) => {
+    onZooms(zooms.filter((_, j) => j !== i));
+    onActiveZoom(activeZoom === i ? null : activeZoom > i ? activeZoom - 1 : activeZoom);
   };
   const removeFull = (c) => onFulls(fulls.filter((x) => x !== c));
 
@@ -110,6 +162,7 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
     const key = (e) => {
       if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
       if (sel && (e.key === "x" || e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); cut(); }
+      if (sel && e.key === "z") { e.preventDefault(); addZoom(); }
       if (sel && hasCamera && e.key === "f") { e.preventDefault(); addFull(); }
       if (e.key === "Escape") setSel(null);
     };
@@ -122,35 +175,63 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
       <div className="tlbar">
         <b>Timeline</b>
         <button disabled={!sel} onClick={cut}>Cut selection</button>
+        <button disabled={!sel} onClick={addZoom} title="Zoom into a part of the screen in the selection (key Z)">Zoom screen</button>
         <button disabled={!sel || !hasCamera} onClick={addFull} title="Show the camera full screen in the selection (key F)">Full-screen camera</button>
         <button className="tab" disabled={!sel} onClick={() => onSeek(sel.a)}>Go to start</button>
         <button className="tab" disabled={!sel} onClick={() => setSel(null)}>Clear</button>
-        <span className="muted">{sel ? `Selected ${fmtT(sel.a)} – ${fmtT(sel.b)} (${(sel.b - sel.a).toFixed(1)} s)` : "Drag on the waveform to select, click to seek"}</span>
+        <span className="muted">{msg ? <b className="error">{msg}</b> : sel ? `Selected ${fmtT(sel.a)} – ${fmtT(sel.b)} (${(sel.b - sel.a).toFixed(1)} s)` : "Drag on the waveform to select, click to seek"}</span>
         <label className="vol">Zoom<input type="range" min="1" max="40" step="0.5" value={zoom} onChange={(e) => setZoom(+e.target.value)} /></label>
       </div>
       <div className="tlscroll" ref={scrollRef}>
         <div className="tlinner" ref={innerRef} style={{ width: `${zoom * 100}%` }} onPointerDown={down}>
           <canvas ref={canvasRef} />
-          {cuts.map((c) => (
-            <div key={c.start} className="tlcut" style={{ left: pct(c.start), width: `calc(${pct(c.end)} - ${pct(c.start)})` }} title={`Cut ${fmtT(c.start)} – ${fmtT(c.end)}`}>
+          {cuts.map((c, i) => (
+            <div key={i} className="tlcut" style={{ left: pct(c.start), width: `calc(${pct(c.end)} - ${pct(c.start)})` }} title={`Cut ${fmtT(c.start)} – ${fmtT(c.end)}`}>
+              <span className="edge l" onPointerDown={dragEdge("cut", i, "l")} /><span className="edge r" onPointerDown={dragEdge("cut", i, "r")} />
               <button title="Remove this cut (restore the section)" onPointerDown={(e) => e.stopPropagation()} onClick={() => restore(c)}>✕</button>
             </div>
           ))}
-          {fulls.map((c) => (
-            <div key={c.start} className="tlfull" style={{ left: pct(c.start), width: `calc(${pct(c.end)} - ${pct(c.start)})` }} title={`Full-screen camera ${fmtT(c.start)} – ${fmtT(c.end)}`}>
+          {fulls.map((c, i) => (
+            <div key={i} className="tlfull" style={{ left: pct(c.start), width: `calc(${pct(c.end)} - ${pct(c.start)})` }} title={`Full-screen camera ${fmtT(c.start)} – ${fmtT(c.end)}`}>
+              <span className="edge l" onPointerDown={dragEdge("full", i, "l")} /><span className="edge r" onPointerDown={dragEdge("full", i, "r")} />
               <button title="Remove this full-screen range" onPointerDown={(e) => e.stopPropagation()} onClick={() => removeFull(c)}>✕</button>
             </div>
           ))}
-          {sel && <div className="tlsel" style={{ left: pct(sel.a), width: `calc(${pct(sel.b)} - ${pct(sel.a)})` }} />}
+          {zooms.map((z, i) => (
+            <div key={i} className={"tlzoom" + (i === activeZoom ? " active" : "")} style={{ left: pct(z.start), width: `calc(${pct(z.end)} - ${pct(z.start)})` }} title={`Zoom ${fmtT(z.start)} – ${fmtT(z.end)}`}>
+              <span className="edge l" onPointerDown={dragEdge("zoom", i, "l")} /><span className="edge r" onPointerDown={dragEdge("zoom", i, "r")} />
+              <button className="sel" title="Choose the zoomed area" onPointerDown={(e) => e.stopPropagation()} onClick={() => onActiveZoom(i === activeZoom ? null : i)}>⌕</button>
+              <button title="Remove this zoom" onPointerDown={(e) => e.stopPropagation()} onClick={() => removeZoom(i)}>✕</button>
+            </div>
+          ))}
+          {sel && (
+            <div className="tlsel" style={{ left: pct(sel.a), width: `calc(${pct(sel.b)} - ${pct(sel.a)})` }}>
+              <span className="edge l" onPointerDown={dragEdge("sel", 0, "l")} /><span className="edge r" onPointerDown={dragEdge("sel", 0, "r")} />
+            </div>
+          )}
           <div className="tlhead" style={{ left: pct(time) }} />
           {!peaks && <span className="muted tlmsg">Loading waveform…</span>}
         </div>
       </div>
+      <div className="cutlist">
+        <span className="muted">Zoom:</span>
+        {zooms.map((z, i) => (
+          <span key={i} className={"chip zoom" + (i === activeZoom ? " active" : "")}>
+            <a onClick={() => { onActiveZoom(i === activeZoom ? null : i); onSeek(Math.max(0, z.start - 1)); }} title="Choose the zoomed area">{fmtT(z.start)} – {fmtT(z.end)} · {(1 / z.w).toFixed(1)}×</a>
+            <button title="Remove" onClick={() => removeZoom(i)}>✕</button>
+          </span>
+        ))}
+        {zooms.length === 0 && <span className="muted">none – select a range and press “Zoom screen” (Z)</span>}
+        <label className="vol">Zoom in/out {zfade.toFixed(1)} s
+          <input type="range" min="0" max="3" step="0.1" value={zfade} onChange={(e) => onZFade(+e.target.value)} />
+        </label>
+        {zooms.length > 0 && <button className="tab" onClick={() => { onZooms([]); onActiveZoom(null); }}>Remove all</button>}
+      </div>
       {(fulls.length > 0 || hasCamera) && (
         <div className="cutlist">
           <span className="muted">Full-screen camera:</span>
-          {fulls.map((c) => (
-            <span key={c.start} className="chip full">
+          {fulls.map((c, i) => (
+            <span key={i} className="chip full">
               <a onClick={() => onSeek(Math.max(0, c.start - 1))} title="Play from 1 s before">{fmtT(c.start)} – {fmtT(c.end)}</a>
               <button title="Remove" onClick={() => removeFull(c)}>✕</button>
             </span>
@@ -165,8 +246,8 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
       {cuts.length > 0 && (
         <div className="cutlist">
           <span className="muted">Cuts:</span>
-          {cuts.map((c) => (
-            <span key={c.start} className="chip">
+          {cuts.map((c, i) => (
+            <span key={i} className="chip">
               <a onClick={() => onSeek(Math.max(0, c.start - 2))} title="Play from 2 s before this cut">{fmtT(c.start)} – {fmtT(c.end)}</a>
               <button title="Restore this part" onClick={() => restore(c)}>✕</button>
             </span>

@@ -21,7 +21,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
     audio: has("mic-audio_normalized.m4a") ? "normalized" : "original",
     x: project.camera?.x ?? 0.72, y: project.camera?.y ?? 0.04, w: project.camera?.w ?? 0.25,
     radius: 4, mirror: project.camera?.mirror ?? false, shape: "rect",
-    zoom: 1, fx: 0.5, fy: 0.5, cuts: [], fulls: [], fade: 0.5,
+    zoom: 1, fx: 0.5, fy: 0.5, cuts: [], fulls: [], fade: 0.5, zooms: [], zfade: 0.6,
   };
   const fit = (c) => {
     const w = clamp(c.w, 0.08, c.shape === "circle" ? Math.min(1, sh / sw) : 1);
@@ -34,6 +34,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
   const [saved, setSaved] = useState(true);
+  const [activeZoom, setActiveZoom] = useState(null); // index of the zoom range whose area is being edited
   const [exportOpen, setExportOpen] = useState(false);
   const [ex, setEx] = useState(loadExport);
   const setExport = (k) => (e) => {
@@ -163,6 +164,40 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
     }
     return 0;
   };
+  const editingZoom = activeZoom != null && !playing && cfg.zooms[activeZoom] ? cfg.zooms[activeZoom] : null;
+  // Screen zoom (same maths as `compose --zooms`): window = crop of the screen, aspect ratio unchanged
+  const zoomState = () => {
+    if (editingZoom) return { cw: 1, cx: 0, cy: 0 }; // while choosing the area the whole screen is shown
+    for (const r of cfg.zooms) {
+      if (time < r.start || time >= r.end) continue;
+      const d = Math.max(Math.min(cfg.zfade, (r.end - r.start) / 2), 0.02);
+      const u = clamp(Math.min((time - r.start) / d, (r.end - time) / d), 0, 1), q = u * u * (3 - 2 * u);
+      return { cw: 1 - (1 - r.w) * q, cx: r.x * q, cy: r.y * q };
+    }
+    return { cw: 1, cx: 0, cy: 0 };
+  };
+  const zs = zoomState();
+  const zoomStyle = zs.cw < 1 ? { transform: `scale(${1 / zs.cw}) translate(${-zs.cx * 100}%, ${-zs.cy * 100}%)` } : undefined;
+  const zdrag = (mode) => (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = stageRef.current.getBoundingClientRect(), i = activeZoom, z0 = cfg.zooms[i];
+    const move = (ev) => {
+      const dx = (ev.clientX - e.clientX) / rect.width, dy = (ev.clientY - e.clientY) / rect.height;
+      const nz = mode === "move"
+        ? { ...z0, x: clamp(z0.x + dx, 0, 1 - z0.w), y: clamp(z0.y + dy, 0, 1 - z0.w) }
+        : { ...z0, w: clamp(z0.w + (dx + dy) / 2, 0.1, 1 - Math.max(z0.x, z0.y)) };
+      setCfg((c) => ({ ...c, zooms: c.zooms.map((z, j) => (j === i ? nz : z)) }));
+    };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  const setZoomW = (w) => {
+    const z = cfg.zooms[activeZoom];
+    const nz = { ...z, w, x: clamp(z.x + z.w / 2 - w / 2, 0, 1 - w), y: clamp(z.y + z.w / 2 - w / 2, 0, 1 - w) };
+    update({ zooms: cfg.zooms.map((q, j) => (j === activeZoom ? nz : q)) });
+  };
   const p = progress(time);
   const lerp = (a, b) => a + (b - a) * p;
   // which part of the camera frame is shown (same maths as `compose --cam-zoom/--cam-fx/--cam-fy`)
@@ -187,7 +222,16 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
     <div className="editor">
       <div className="stagecol">
         <div className="stage" ref={stageRef} style={{ aspectRatio: `${sw} / ${sh}`, maxWidth: `calc(72vh * ${sw / sh})` }} onClick={toggle}>
-          <video ref={screenRef} className="screen" muted playsInline preload="auto" src={`/media/${project.name}/screen.mp4`} />
+          <div className="zoomwrap" style={zoomStyle}>
+            <video ref={screenRef} className="screen" muted playsInline preload="auto" src={`/media/${project.name}/screen.mp4`} />
+          </div>
+          {editingZoom && (
+            <div className="zoomrect" style={{ left: `${editingZoom.x * 100}%`, top: `${editingZoom.y * 100}%`, width: `${editingZoom.w * 100}%`, height: `${editingZoom.w * 100}%` }}
+              onPointerDown={zdrag("move")} onClick={(e) => e.stopPropagation()}>
+              <span className="tag">{(1 / editingZoom.w).toFixed(1)}×</span>
+              <span className="handle" onPointerDown={zdrag("resize")} />
+            </div>
+          )}
           {cfg.camera !== "none" && (
             <div
               className="cam"
@@ -225,6 +269,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
           onPlay={() => setPlay(true)} onPause={() => { if (pendingTime.current == null) setPlay(false); }} onEnded={() => setPlay(false)}
         />
         <Timeline project={project} duration={duration} time={time} cuts={cfg.cuts} fulls={cfg.fulls} fade={cfg.fade} hasCamera={cfg.camera !== "none"}
+          zooms={cfg.zooms} zfade={cfg.zfade} activeZoom={activeZoom} onZooms={(zooms) => update({ zooms })} onZFade={(zfade) => update({ zfade })} onActiveZoom={setActiveZoom}
           onSeek={seek} onCuts={(cuts) => update({ cuts })} onFulls={(fulls) => update({ fulls })} onFade={(fade) => update({ fade })} />
         <p className="muted">Click the video or press Space to play/pause, ←/→ to skip 5 s. Drag the camera to move it, drag its corner handle to resize.</p>
       </div>
@@ -271,6 +316,19 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
           )}
           <label className="check"><input type="checkbox" checked={cfg.mirror} onChange={(e) => update({ mirror: e.target.checked })} /> Mirror camera</label>
           <button className="tab" onClick={() => update({ x: defaults.x, y: defaults.y, w: defaults.w, mirror: defaults.mirror, shape: "rect", zoom: 1, fx: 0.5, fy: 0.5 })}>Reset to Reframed layout</button>
+        </section>
+        <section>
+          <h2>Screen zoom</h2>
+          {editingZoom ? (
+            <>
+              <p className="muted">Drag the rectangle over the part of the screen to zoom into; drag its corner to resize (the aspect ratio stays the same). Play to see the result.</p>
+              <label>Zoom ({(1 / editingZoom.w).toFixed(1)}×)<input type="range" min="1" max="10" step="0.1" value={1 / editingZoom.w} onChange={(e) => setZoomW(1 / +e.target.value)} /></label>
+              <button className="tab" onClick={() => update({ zooms: cfg.zooms.map((q, j) => (j === activeZoom ? { ...q, x: 0.25, y: 0.25, w: 0.5 } : q)) })}>Reset area</button>
+              <button className="tab" onClick={() => setActiveZoom(null)}>Done</button>
+            </>
+          ) : (
+            <p className="muted">{cfg.zooms.length ? "Click ⌕ on a zoom range (or its chip) to choose the zoomed area." : "Select a range on the timeline and press “Zoom screen” (Z). The screen zooms into an area and back out; the camera stays where it is."}</p>
+          )}
         </section>
         <section>
           <h2>Export</h2>
@@ -331,7 +389,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
               {lastJob.status === "failed" && <span> {lastJob.log.trim().split("\n").slice(-2).join(" ")}</span>}
             </p>
           )}
-          <p className="muted">Writes extracted/{project.name}/composed.mp4 with the selected camera, audio, position, size, shape, cuts and full-screen camera ranges. {saved ? "Settings saved." : "Saving…"}</p>
+          <p className="muted">Writes extracted/{project.name}/composed.mp4 with the selected camera, audio, position, size, shape, cuts, full-screen camera ranges and screen zooms. {saved ? "Settings saved." : "Saving…"}</p>
         </section>
       </div>
     </div>
