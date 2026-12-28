@@ -76,7 +76,7 @@ export default function Sequence({ projects: all, busy, job, onRun, onCancel, on
                 <span className="seqnum">{r.include ? picked.indexOf(r) + 1 : "–"}</span>
                 <label className="check seqcheck">
                   <input type="checkbox" checked={r.include} onChange={() => toggle(r.name)} />
-                  <b>{r.name}</b>
+                  <b>{p.title}</b>
                 </label>
                 <span className="muted seqmeta">
                   {fmtDate(p?.createdAt)} · {duration(p) != null ? fmtT(duration(p)) : "?"} · {size(p)} · {p?.webcamSize ? "camera" : "no camera"}

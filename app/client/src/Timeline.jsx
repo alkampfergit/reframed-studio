@@ -56,6 +56,8 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
   }, [peaks, width]);
 
   const total = duration || peaks?.duration || 0;
+  const parts = project.parts || []; // the recordings a sequence was joined from: {name, start, duration}
+  const current = parts.reduce((n, p, i) => (p.start <= time + 0.02 ? i : n), 0);
 
   // Zoom 1 = the whole clip fits. Zooming keeps the playhead centred; while playing zoomed-in, follow it.
   const centre = () => {
@@ -238,6 +240,18 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
       </div>
       <div className="tlscroll" ref={scrollRef}>
         <div className="tlinner" ref={innerRef} style={{ width: `${zoom * 100}%` }}>
+          {parts.length > 0 && (
+            <div className="tlparts">
+              {parts.map((p, i) => (
+                <button
+                  key={i} className={"tlpart" + (i === current ? " current" : "")}
+                  style={{ left: pct(p.start), width: `calc(${pct(p.start + p.duration)} - ${pct(p.start)})` }}
+                  title={`Recording ${i + 1} of ${parts.length}: ${p.name}\n${fmtT(p.start)} – ${fmtT(p.start + p.duration)} (${fmtT(p.duration)})\nClick to go to its start`}
+                  onClick={(e) => { e.currentTarget.blur(); onSeek(p.start); }}
+                ><span><b>{i + 1}</b> {p.name}</span></button>
+              ))}
+            </div>
+          )}
           <div className="tlwave" onPointerDown={down}>
           <canvas ref={canvasRef} />
           {cuts.map((c, i) => (
@@ -282,6 +296,7 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
               </div>
             ))}
           </div>
+          {parts.slice(1).map((p, i) => <div key={i} className="tljoin" style={{ left: pct(p.start) }} />)}
           <div className="tlhead" style={{ left: pct(time) }} />
         </div>
       </div>

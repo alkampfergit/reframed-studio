@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import Editor from "./Editor.jsx";
 import Sequence from "./Sequence.jsx";
+import Help from "./Help.jsx";
 
 const api = (url, opts) => fetch(url, opts).then((r) => r.json());
 const post = (url, body) =>
   api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-const VIDEOS = ["screen.mp4", "webcam.mp4", "webcam_blurred.mp4", "composed.mp4"];
+const VIDEOS = ["screen.mp4", "webcam.mp4", "webcam_blurred.mp4"]; // plus the exported video, named after the project
 const fmt = (b = 0) => (b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : (b / 1e6).toFixed(1) + " MB");
 
 export default function App() {
@@ -49,7 +50,7 @@ export default function App() {
   const current = jobs.find((j) => j.id === openJob);
   const has = (f) => project?.extracted.includes(f);
   const busy = jobs.some((j) => j.status === "running");
-  const videos = VIDEOS.filter(has);
+  const videos = [...VIDEOS, project?.exportFile].filter(has);
   const shown = videos.includes(preview) ? preview : videos[videos.length - 1];
 
   return (
@@ -60,6 +61,7 @@ export default function App() {
           <button className={"tab" + (view === "editor" ? " active" : "")} onClick={() => setView("editor")}>Editor</button>
           <button className={"tab" + (view === "sequence" ? " active" : "")} onClick={() => setView("sequence")}>Sequence</button>
           <button className={"tab" + (view === "tools" ? " active" : "")} onClick={() => setView("tools")}>Tools</button>
+          <button className={"tab" + (view === "help" ? " active" : "")} onClick={() => setView("help")}>Help</button>
         </nav>
         {busy && <span className="muted">job running…</span>}
       </header>
@@ -67,7 +69,8 @@ export default function App() {
         <h2>Projects</h2>
         {projects.map((p) => (
           <button key={p.name} className={"proj" + (p.name === sel ? " active" : "")} onClick={() => setSel(p.name)}>
-            <b>{p.name}</b>
+            <b>{p.title}</b>
+            {p.title !== p.name && <small>{p.name}</small>}
             <small>{p.screenSize?.width}x{p.screenSize?.height} · {p.fps}fps · {fmt(p.sizeBytes)}</small>
           </button>
         ))}
@@ -77,7 +80,7 @@ export default function App() {
       {view === "editor" && (
         <div className="editorwrap">
           {project ? (
-            <Editor key={project.name} project={project} busy={busy} lastJob={jobs[0]} onExport={(params) => run("compose", { fromEditor: true, export: params })} onCancel={(id) => fetch(`/api/jobs/${id}`, { method: "DELETE" })} />
+            <Editor key={project.name} project={project} busy={busy} lastJob={jobs[0]} onRenamed={loadProjects} onExport={(params) => run("compose", { fromEditor: true, export: params })} onCancel={(id) => fetch(`/api/jobs/${id}`, { method: "DELETE" })} />
           ) : (
             <p className="muted">Select a project.</p>
           )}
@@ -95,6 +98,8 @@ export default function App() {
           {error && <p className="error">{error}</p>}
         </main>
       )}
+
+      {view === "help" && <main className="seqmain"><Help /></main>}
 
       {view === "tools" && <main>
         {project && (
@@ -166,7 +171,7 @@ export default function App() {
             ))}
           </div>
           {shown ? (
-            <video key={project.name + shown + project.extractedBytes} controls preload="metadata" src={`/media/${project.name}/${shown}?v=${project.extractedBytes}`} />
+            <video key={project.name + shown + project.extractedBytes} controls preload="metadata" src={`/media/${project.name}/${encodeURIComponent(shown)}?v=${project.extractedBytes}`} />
           ) : (
             <p className="muted">No video yet – extract the project first.</p>
           )}

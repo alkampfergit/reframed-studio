@@ -27,6 +27,57 @@ const dirSize = (d) =>
     return n + (e.isDirectory() ? dirSize(f) : fs.statSync(f).size);
   }, 0);
 
+// ---- project names ----
+// A project is identified by its .frm package, which is never renamed. A name given in the Editor is kept in
+// extracted/_names.json ({package: name}); it names the project's folder and its exported video.
+const namesFile = path.join(EXTRACTED, "_names.json");
+const readNames = () => (fs.existsSync(namesFile) ? JSON.parse(fs.readFileSync(namesFile, "utf8")) : {});
+const writeNames = (names) => {
+  fs.mkdirSync(EXTRACTED, { recursive: true });
+  fs.writeFileSync(namesFile + ".tmp", JSON.stringify(names, null, 2));
+  fs.renameSync(namesFile + ".tmp", namesFile);
+};
+const givenName = (project) => { const n = readNames(); return Object.hasOwn(n, project) ? n[project] : null; };
+const titleOf = (project) => givenName(project) ?? project;
+const folder = (project) => path.join(EXTRACTED, titleOf(project)); // working folder of a project
+const exportName = (project) => { const n = givenName(project); return n ? `${n}.mp4` : "composed.mp4"; };
+const exportFile = (project) => path.join(folder(project), exportName(project));
+
+const sameName = (a, b) => a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase(); // like the macOS file system
+const TRACK_NAMES = ["screen", "webcam", "webcam_blurred", "mic-audio", "mic-audio_normalized", "system-audio", "composed"];
+function checkName(project, name) {
+  if (/[\/\\:*?"<>|\u0000-\u001f\u007f]/.test(name)) return 'The name can\'t contain / \\ : * ? " < > |';
+  if (/^[._]/.test(name)) return "The name can't start with a dot or an underscore";
+  if (Buffer.byteLength(name) > 200) return "The name is too long";
+  if (TRACK_NAMES.some((t) => sameName(t, name))) return `"${name}" is used for the project's own files, choose another name`;
+  if (frmDirs().map(stem).some((p) => p !== project && (sameName(p, name) || sameName(titleOf(p), name)))) return `Another project is already called "${name}"`;
+  return null;
+}
+// Renames the folder and the exported video, then stores the name. An empty name goes back to the package's own.
+function renameProject(project, name) {
+  const from = folder(project), oldExport = exportName(project);
+  const names = readNames();
+  if (name && name !== project) names[project] = name; else delete names[project];
+  const to = path.join(EXTRACTED, names[project] ?? project), newExport = names[project] ? `${name}.mp4` : "composed.mp4";
+  const taken = (a, b, base) => a !== b && !sameName(a, b) && fs.existsSync(path.join(base, b));
+  if (taken(path.basename(from), path.basename(to), EXTRACTED)) throw new Error(`The folder extracted/${path.basename(to)} already exists`);
+  if (taken(oldExport, newExport, from)) throw new Error(`The project folder already contains ${newExport}`);
+  const undo = [];
+  const move = (a, b) => {
+    if (a === b || !fs.existsSync(a)) return;
+    fs.renameSync(a, b);
+    undo.unshift(() => fs.renameSync(b, a));
+  };
+  try {
+    move(path.join(from, oldExport), path.join(from, newExport));
+    move(from, to);
+    writeNames(names);
+  } catch (e) {
+    for (const u of undo) u();
+    throw e;
+  }
+}
+
 function readProject(dir) {
   try {
     return JSON.parse(fs.readFileSync(path.join(WORKSPACE, dir, "project.json"), "utf8"));
@@ -39,16 +90,19 @@ app.get("/api/projects", (_req, res) => {
   res.json(
     frmDirs().map((dir) => {
       const p = readProject(dir);
-      const out = path.join(EXTRACTED, stem(dir));
+      const out = folder(stem(dir));
       const outFiles = fs.existsSync(out) ? fs.readdirSync(out).filter((f) => /\.(mp4|m4a)$/.test(f)) : [];
       return {
         dir,
-        name: stem(dir),
+        name: stem(dir), // identifies the project in the API
+        title: titleOf(stem(dir)), // shown to the user, also the folder name
+        exportFile: exportName(stem(dir)),
         fps: p?.fps,
         createdAt: projectDate(dir),
         screenSize: p?.screenSize,
         webcamSize: p?.webcamSize,
         sequence: !!p?.sequenceOf, // created on the Sequence tab
+        parts: (Array.isArray(p?.sequenceOf) ? p.sequenceOf : []).map((r) => ({ ...r, name: titleOf(r.name) })), // the joined recordings, shown on the timeline
         trim: p && [p.editorState.trimStartSeconds, p.editorState.trimEndSeconds],
         extracted: outFiles,
         camera: p && {
@@ -59,6 +113,8 @@ app.get("/api/projects", (_req, res) => {
         },
         sizeBytes: dirSize(path.join(WORKSPACE, dir)),
         extractedBytes: dirSize(out),
+        // changes when a track the Editor plays is generated again, but not after an export or a rename
+        mediaVersion: Math.round(Math.max(0, ...outFiles.filter((f) => f !== exportName(stem(dir))).map((f) => fs.statSync(path.join(out, f)).mtimeMs))),
       };
     })
   );
@@ -69,15 +125,17 @@ app.get("/api/projects", (_req, res) => {
 app.get("/api/preview-audio/:project", (req, res) => {
   const project = req.params.project;
   if (!frmDirs().some((d) => stem(d) === project)) return res.status(404).end();
-  const src = path.join(EXTRACTED, project, "mic-audio.m4a");
+  const src = path.join(folder(project), "mic-audio.m4a");
   if (!fs.existsSync(src)) return res.status(404).json({ error: "run extract first" });
-  const dst = path.join(EXTRACTED, project, ".preview", "mic-audio.m4a");
+  let dst = path.join(folder(project), ".preview", "mic-audio.m4a");
   if (fs.existsSync(dst) && fs.statSync(dst).mtimeMs >= fs.statSync(src).mtimeMs) return res.sendFile(dst);
   fs.mkdirSync(path.dirname(dst), { recursive: true });
-  const tmp = dst + ".tmp.m4a";
+  let tmp = dst + ".tmp.m4a";
   const ff = spawn("ffmpeg", ["-y", "-v", "error", "-i", src, "-vn", "-c:a", "aac", "-b:a", "256k", tmp]);
   ff.on("error", () => res.status(500).json({ error: "ffmpeg not found" }));
   ff.on("close", () => {
+    dst = path.join(folder(project), ".preview", "mic-audio.m4a"); // the project may have been renamed meanwhile
+    tmp = dst + ".tmp.m4a";
     if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) return res.status(500).json({ error: "transcode failed" });
     fs.renameSync(tmp, dst);
     res.sendFile(dst);
@@ -85,11 +143,11 @@ app.get("/api/preview-audio/:project", (req, res) => {
 });
 
 // Serve extracted media (supports range requests for <video>)
-app.use("/media", express.static(EXTRACTED));
+app.use("/media/:project", (req, res, next) => (known(req.params.project) ? express.static(folder(req.params.project))(req, res, next) : res.status(404).end()));
 
 // ---- editor settings (saved per project in extracted/<project>/editor.json) ----
 const CAMERAS = ["none", "webcam.mp4", "webcam_blurred.mp4"];
-const editorFile = (project) => path.join(EXTRACTED, project, "editor.json");
+const editorFile = (project) => path.join(folder(project), "editor.json");
 const known = (project) => frmDirs().some((d) => stem(d) === project);
 const readEditor = (project) => {
   try { return JSON.parse(fs.readFileSync(editorFile(project), "utf8")); } catch { return null; }
@@ -152,13 +210,24 @@ app.put("/api/editor/:project", (req, res) => {
   res.json(cfg);
 });
 
+app.put("/api/name/:project", (req, res) => {
+  const project = req.params.project;
+  if (!known(project)) return res.status(404).json({ error: "unknown project" });
+  const name = String(req.body?.name ?? "").normalize("NFC").trim();
+  if ([...jobs.values()].some((j) => j.status === "running")) return res.status(409).json({ error: "Wait until the running job has finished" });
+  const problem = name && name !== project ? checkName(project, name) : null;
+  if (problem) return res.status(400).json({ error: problem });
+  try { renameProject(project, name); } catch (e) { return res.status(400).json({ error: e.message }); }
+  res.json({ title: titleOf(project), exportFile: exportName(project) });
+});
+
 // ---- waveform peaks for the timeline (cached in extracted/<project>/.preview/waveform.json) ----
 app.get("/api/waveform/:project", (req, res) => {
   const project = req.params.project;
   if (!known(project)) return res.status(404).end();
-  const src = path.join(EXTRACTED, project, "mic-audio.m4a");
+  const src = path.join(folder(project), "mic-audio.m4a");
   if (!fs.existsSync(src)) return res.status(404).json({ error: "run extract first" });
-  const cache = path.join(EXTRACTED, project, ".preview", "waveform.json");
+  let cache = path.join(folder(project), ".preview", "waveform.json");
   if (fs.existsSync(cache) && fs.statSync(cache).mtimeMs >= fs.statSync(src).mtimeMs) return res.sendFile(cache);
   const RATE = 8000, BUCKETS = 8000;
   const chunks = [];
@@ -177,6 +246,7 @@ app.get("/api/waveform/:project", (req, res) => {
       peaks.push(+(m / 32768).toFixed(4));
     }
     const out = { duration: n / RATE, peaks };
+    cache = path.join(folder(project), ".preview", "waveform.json"); // the project may have been renamed meanwhile
     fs.mkdirSync(path.dirname(cache), { recursive: true });
     fs.writeFileSync(cache, JSON.stringify(out));
     res.json(out);
@@ -234,7 +304,7 @@ function composeArgs(project, options, out) {
   const dir = projectDir(project);
   if (!dir) throw new Error("unknown project");
   const frm = path.join(WORKSPACE, dir);
-  const outDir = path.join(EXTRACTED, project);
+  const outDir = folder(project);
   const blur = path.join(outDir, "webcam_blurred.mp4");
   const args = ["compose", frm, "-o", out];
   const ex = options.export || {};
@@ -286,12 +356,12 @@ function buildArgs({ command, project, options = {} }) {
   const dir = projectDir(project);
   if (!dir) throw new Error("unknown project");
   const frm = path.join(WORKSPACE, dir);
-  const out = path.join(EXTRACTED, project);
+  const out = folder(project);
   switch (command) {
     case "info":
       return ["info", frm];
     case "extract":
-      return ["extract", frm];
+      return ["extract", frm, "-o", out];
     case "blur-bg": {
       const src = path.join(out, "webcam.mp4");
       if (!fs.existsSync(src)) throw new Error("run extract first (webcam.mp4 missing)");
@@ -316,7 +386,7 @@ function buildArgs({ command, project, options = {} }) {
       return args;
     }
     case "compose":
-      return composeArgs(project, options, path.join(out, "composed.mp4"));
+      return composeArgs(project, options, exportFile(project));
     default:
       throw new Error("unknown command");
   }
@@ -386,7 +456,7 @@ app.post("/api/jobs", (req, res) => {
   try {
     plan = command === "sequence"
       ? sequenceJob(req.body.options || {})
-      : { steps: [{ cmd: PYTHON, args: ["-I", CLI, ...buildArgs(req.body)] }], outputs: command === "compose" ? [path.join(EXTRACTED, req.body.project, "composed.mp4")] : [] };
+      : { steps: [{ cmd: PYTHON, args: ["-I", CLI, ...buildArgs(req.body)] }], outputs: command === "compose" ? [exportFile(req.body.project)] : [] };
   } catch (e) {
     return res.status(400).json({ error: e.message });
   }

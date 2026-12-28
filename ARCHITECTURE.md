@@ -24,7 +24,8 @@ See `AGENTS.md` for the `.frm` package format, measured performance numbers and 
 | `tools/reframed.py` | CLI: `info`, `extract`, `blur-bg`, `normalize-audio`, `compose`, `join` |
 | `tools/.venv/` | Python venv (mediapipe 0.10.21, opencv, numpy<2) needed only by `blur-bg` |
 | `app/server/index.js` | Express API, job runner, media server |
-| `app/client/src/App.jsx` | Shell: project list, Editor/Sequence/Tools tabs, job polling |
+| `app/client/src/App.jsx` | Shell: project list, Editor/Sequence/Tools/Help tabs, job polling |
+| `app/client/src/Help.jsx` | Help tab: how to record a video (static text) |
 | `app/client/src/Sequence.jsx` | Sequence tab: include / order recordings, create a sequence, open it in the Editor |
 | `app/client/src/Editor.jsx` | Player + picture-in-picture + settings + export dialog |
 | `app/client/src/Annotations.jsx` | Annotation layer (SVG rectangles/arrows + HTML text), drawing / move / resize |
@@ -71,12 +72,21 @@ Single file, no database. Binds to 127.0.0.1. Env: `REFRAMED_DIR` (folder holdin
 | `GET /api/waveform/:project` | ~8000 peak values of the mic track (ffmpeg -> 8 kHz mono PCM -> max per bucket; cached in `.preview/waveform.json`) |
 | `POST /api/jobs` | `{command, project, options}` -> spawns the CLI. `buildArgs()` is the only place that turns UI options into CLI arguments (whitelist + clamping) |
 | `GET /api/jobs`, `GET /api/jobs/:id` | Status, `progress` (0-100), log |
+| `PUT /api/name/:project` | `{name}`: give a project a name (empty = back to the package's name). Refused while a job runs, when the name is taken or not a valid file name |
 | `DELETE /api/jobs/:id` | Cancel: kills the whole process group (python + ffmpeg), deletes partial output (`composed.mp4`, or the new sequence project) |
 | `/media/<project>/<file>` | Static files from `extracted/` (range requests for video) |
 
 Jobs live in memory (lost on restart; `node --watch` restarts on every server edit). Children are
 spawned `detached` so the group can be killed. `compose` with `options.fromEditor` reads `editor.json`
 and `options.export` (`height`, `fps`, `codec`, `quality`, `encoder`).
+
+## Project names
+
+The `.frm` package name identifies a project everywhere in the API and is never changed. A name given in the Editor
+is stored in `extracted/_names.json` (`{package: name}`) and only decides where files go: the working folder is
+`extracted/<name>/` and the export `<name>.mp4` (without a name: `extracted/<package>/composed.mp4`). In the server,
+always use `folder(project)` and `exportFile(project)` instead of building these paths. `/media/<package>/...` serves
+the named folder. The CLI doesn't know the names; the server passes it the paths.
 
 ## Sequences
 
@@ -94,7 +104,8 @@ How `join` works:
 - Full tracks are joined. Parts trimmed in Reframed become `cuts` in the new project's `editor.json`
   (stream copy can only start on a keyframe, cuts are exact).
 - `project.json` is the first recording's, with a new name, date and trim, plus `sequenceOf: [{name, start, duration}]`,
-  which marks the project as a sequence. No cursor metadata is written.
+  which marks the project as a sequence. No cursor metadata is written. `/api/projects` returns that list as `parts`,
+  and the Timeline draws the recording strip and the join lines from it.
 
 ## Client
 

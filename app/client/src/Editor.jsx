@@ -14,7 +14,37 @@ const loadExport = () => {
   } catch { return EXPORT_DEFAULTS; }
 };
 
-export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
+// The name given here is also the name of the project's folder and of the exported video.
+function ProjectName({ project, busy, onRenamed }) {
+  const [text, setText] = useState(project.title);
+  const [error, setError] = useState("");
+  const [working, setWorking] = useState(false);
+  useEffect(() => setText(project.title), [project.title]);
+  const changed = text.trim() !== project.title;
+  const rename = async (e) => {
+    e.preventDefault();
+    if (!changed || busy || working) return;
+    setWorking(true);
+    const r = await fetch(`/api/name/${project.name}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: text }) })
+      .then((x) => x.json()).catch(() => ({ error: "Not renamed: is the server running?" }));
+    setError(r.error || "");
+    if (!r.error) { setText(r.title); await onRenamed(); }
+    setWorking(false);
+  };
+  return (
+    <section>
+      <h2>Project name</h2>
+      <form className="nameform" onSubmit={rename}>
+        <input type="text" aria-label="Project name" value={text} maxLength={120} placeholder={project.name} spellCheck={false}
+          onChange={(e) => { setText(e.target.value); setError(""); }} onKeyDown={(e) => { if (e.key === "Escape") { setText(project.title); setError(""); } }} />
+        <button disabled={!changed || busy || working} title={busy ? "Wait until the running job has finished" : undefined}>Rename</button>
+      </form>
+      {error ? <p className="error" role="alert">{error}</p> : <p className="muted">Folder: extracted/{project.title}/<br />Export: {project.exportFile}</p>}
+    </section>
+  );
+}
+
+export default function Editor({ project, busy, lastJob, onRenamed, onExport, onCancel }) {
   const has = (f) => project.extracted.includes(f);
   const { width: sw, height: sh } = project.screenSize;
   const { width: cw, height: ch } = project.webcamSize || { width: 16, height: 9 };
@@ -195,7 +225,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
   const mx = 0.02, my = (0.02 * sw) / sh;
   const corner = (right, bottom) => update({ x: right ? 1 - cfg.w - mx : mx, y: bottom ? 1 - camH(cfg.w, cfg.shape) - my : my });
 
-  const v = project.extractedBytes;
+  const v = project.mediaVersion;
   const audioSrc = cfg.audio === "normalized" ? `/media/${project.name}/mic-audio_normalized.m4a?v=${v}` : `/api/preview-audio/${project.name}`;
   const circle = cfg.shape === "circle";
   // Full-screen camera ranges: p = 0 is the bubble, 1 is full screen, smoothstep in between (same maths as `compose --fulls`)
@@ -350,6 +380,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
             {saveState === "saved" ? "✓ All changes saved" : saveState === "saving" ? "Saving…" : "Not saved: is the server running? Press Save to retry."}
           </span>
         </section>
+        <ProjectName project={project} busy={busy} onRenamed={onRenamed} />
         <section>
           <h2>Camera</h2>
           {[["none", "No camera"], ["webcam.mp4", "Original"], ["webcam_blurred.mp4", "Blurred background"]].map(([f, label]) => (
@@ -489,11 +520,11 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
           {!exporting && lastJob?.command === "compose" && lastJob.project === project.name && (
             <p className={lastJob.status === "failed" ? "error" : "muted"}>
               Last export: {lastJob.status}.{" "}
-              {lastJob.status === "done" && <a href={`/media/${project.name}/composed.mp4?v=${lastJob.endedAt}`} target="_blank" rel="noreferrer">Open composed.mp4</a>}
+              {lastJob.status === "done" && <a href={`/media/${project.name}/${encodeURIComponent(project.exportFile)}?v=${lastJob.endedAt}`} target="_blank" rel="noreferrer">Open {project.exportFile}</a>}
               {lastJob.status === "failed" && <span> {lastJob.log.trim().split("\n").slice(-2).join(" ")}</span>}
             </p>
           )}
-          <p className="muted">Writes extracted/{project.name}/composed.mp4 with the selected camera, audio, position, size, shape, cuts, full-screen camera ranges, screen zooms and annotations.</p>
+          <p className="muted">Writes extracted/{project.title}/{project.exportFile} with the selected camera, audio, position, size, shape, cuts, full-screen camera ranges, screen zooms and annotations.</p>
         </section>
       </div>
     </div>

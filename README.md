@@ -63,21 +63,29 @@ Open <http://localhost:5173>. The API listens on `127.0.0.1:3001` only.
 
 ## Typical workflow
 
+The **Help tab** explains how to record a video, starting with how to get a full HD (1920x1080) recording of a
+Keynote slideshow.
+
 1. **Tools tab → Extract.** Copies the tracks out of the selected project. Do this first.
 2. **Tools tab → Blur background** (optional). Creates a blurred copy of the webcam.
 3. **Tools tab → Normalize** (optional). Creates a loudness-normalized copy of the microphone.
    Use the two players to compare original and normalized.
 4. **Editor tab.**
    - Choose the camera (none, original, blurred) and the audio (original, normalized).
+   - Give the project a name (optional, see below).
    - Drag the camera to place it, drag its corner to resize, or use the corner buttons.
    - Switch between rectangle and circle, set corner radius, zoom and move the visible area.
    - On the waveform: click to seek, drag to select, then **Cut selection**.
      Each cut has a small ✕ to bring the section back.
 5. **Export…** Pick resolution, frame rate, format and quality, then start. The result is
-   `extracted/<project>/composed.mp4`.
+   `extracted/<project>/composed.mp4`, or `extracted/<name>/<name>.mp4` when the project has a name.
 
 Every recording or sequence is its own project. Edits are saved automatically after each change (**Save** or ⌘S
 saves at once, the text next to the button shows the state), so you can close the browser and continue later.
+
+**Project name.** Type a name in the Editor and press **Rename**. The project's folder becomes `extracted/<name>/`
+and the export `<name>.mp4`; a video you already exported is renamed too. The recording itself (`.frm`) keeps its
+name, which the project list shows in small text. Empty the field and press **Rename** to go back to the original name.
 
 ### Sequences (several recordings in one video)
 
@@ -85,12 +93,14 @@ saves at once, the text next to the button shows the state), so you can close th
    include and drag them, or use the ↑/↓ buttons, to set the order.
 2. **Create sequence** joins them into a new project, `Sequence-<date>-<time>.frm`. The video is copied, not
    re-encoded, so this takes seconds.
-3. **Open in Editor** and edit the whole sequence like any other recording, then export it once.
+3. **Open in Editor** and edit the whole sequence like any other recording, then export it once. The strip above
+   the waveform shows each recording, and dashed lines mark where one ends and the next begins. Click a recording
+   to go to its start, hover for its name and times. The markers are only a guide and are not in the export.
 
 The recordings must have the same screen size, and either all or none must have a camera. Edits made on the
 individual recordings are not carried over; parts trimmed in Reframed show up as cuts. The original
 recordings are not changed. A sequence is a copy: it uses disk space and does not follow later changes to
-its recordings. To remove one, delete `Sequence-….frm` and `extracted/Sequence-…`.
+its recordings. To remove one, delete `Sequence-….frm` and its folder in `extracted/`.
 
 ### Keyboard
 
