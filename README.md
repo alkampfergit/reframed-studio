@@ -20,8 +20,8 @@ files go to an `extracted/` folder next to them.
 
 - macOS on Apple Silicon (blur, and optionally export, use the VideoToolbox hardware encoder)
 - [ffmpeg](https://ffmpeg.org) on your `PATH` (`brew install ffmpeg`)
-- Node.js 20 or newer
-- Python 3.9 to 3.12 (only the background blur needs extra Python packages)
+- Node.js 20.19 or newer (22.12 or newer on Node 22)
+- Python 3.9 or newer; the background blur and annotations need extra packages, which require Python 3.12 or newer
 - A browser that plays HEVC video: Safari, Chrome or Edge on macOS (not Firefox)
 
 ## Install
@@ -33,8 +33,8 @@ cd reframed-studio
 # web app
 cd app && npm run install:all && cd ..
 
-# optional: Python packages for the background blur
-python3 -m venv tools/.venv
+# optional: Python packages for the background blur and annotations (Python 3.12 or newer)
+python3.14 -m venv tools/.venv
 tools/.venv/bin/pip install -r tools/requirements.txt
 ```
 

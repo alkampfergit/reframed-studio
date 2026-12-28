@@ -22,7 +22,8 @@ See `AGENTS.md` for the `.frm` package format, measured performance numbers and 
 | `*.frm/` | Reframed packages: `screen.mp4`, `webcam.mp4`, `mic-audio.m4a`, `project.json`, ... (git-ignored, read-only) |
 | `extracted/<project>/` | Working folder per project (git-ignored): copied tracks, `webcam_blurred.mp4`, `mic-audio_normalized.m4a`, `composed.mp4`, `editor.json`, `.preview/` cache |
 | `tools/reframed.py` | CLI: `info`, `extract`, `blur-bg`, `normalize-audio`, `compose`, `join` |
-| `tools/.venv/` | Python venv (mediapipe 0.10.21, opencv, numpy<2) needed only by `blur-bg` |
+| `tools/.venv/` | Python venv (`tools/requirements.txt`, Python 3.12+): mediapipe and OpenCV for `blur-bg`, Pillow for annotations |
+| `tools/models/` | MediaPipe's selfie segmentation model used by `blur-bg` (Apache License 2.0) |
 | `app/server/index.js` | Express API, job runner, media server |
 | `app/client/src/App.jsx` | Shell: project list, Editor/Sequence/Tools/Help tabs, job polling |
 | `app/client/src/Help.jsx` | Help tab: how to record a video (static text) |

@@ -1,4 +1,2 @@
-mediapipe==0.10.21
-opencv-python<4.12
-numpy<2
-pillow
+mediapipe==1.5.0  # also installs numpy and OpenCV (cv2)
+pillow>=13.0.0

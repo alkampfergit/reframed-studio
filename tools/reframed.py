@@ -59,6 +59,10 @@ def cmd_extract(a):
             print("copied", out / t)
 
 
+# MediaPipe's selfie segmentation model (landscape, 256x144), Apache License 2.0
+SEGMENTER = Path(__file__).resolve().parent / "models" / "selfie_segmentation_landscape.tflite"
+
+
 def cmd_blur_bg(a):
     import queue, threading, time
     import cv2, numpy as np, mediapipe as mp
@@ -102,7 +106,9 @@ def cmd_blur_bg(a):
     tw = threading.Thread(target=writer, daemon=True)
     tr.start(); tw.start()
 
-    seg = mp.solutions.selfie_segmentation.SelfieSegmentation(model_selection=1)
+    vision = mp.tasks.vision
+    seg = vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_path=str(SEGMENTER)), output_confidence_masks=True))
     # The model works at 256x144 internally, so segment a small frame; blur a small frame too
     # (blurring at 1/4 size then upscaling is visually the same as a 4x larger kernel, far cheaper).
     sw, sh = max(2, int(w * a.seg_scale)), max(2, int(h * a.seg_scale))
@@ -116,7 +122,8 @@ def cmd_blur_bg(a):
         if frame is None:
             break
         small = cv2.cvtColor(cv2.resize(frame, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
-        mask = seg.process(small).segmentation_mask
+        found = seg.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=small))
+        mask = np.array(found.confidence_masks[0].numpy_view(), dtype=np.float32).reshape(sh, sw)  # 1 = person
         if prev is not None:  # temporal smoothing to reduce edge flicker
             mask = cv2.addWeighted(prev, a.smooth, mask, 1 - a.smooth, 0)
         prev = mask

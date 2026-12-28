@@ -57,7 +57,7 @@ Node (Express) API + React (Vite) UI that drives `tools/reframed.py`. Written bu
 ## Blur performance (measured on Apple M5, 1920x1080 webcam)
 - First version: ~24 fps. Current: ~160 fps on the short clip.
 - What made it fast: segmentation and background blur run on a 1/4-size frame (`--seg-scale`, `--blur-scale`, default 0.25; the MediaPipe model is 256x144 internally anyway), `cv2.blendLinear` for compositing, decode/encode-feed in threads, and the `h264_videotoolbox` hardware encoder (`--encoder videotoolbox`, `--bitrate 8M`; `--encoder x264` for software).
-- MediaPipe inference itself is still CPU (XNNPACK); the legacy Python `solutions` API has no Metal/GPU delegate on macOS.
+- MediaPipe inference itself is still CPU (XNNPACK). `blur-bg` uses the Tasks API (`ImageSegmenter`) with the model in `tools/models/`; MediaPipe removed the old `solutions` API.
 - Webcam tracks are HEVC 10-bit, variable frame rate (~29.9 fps). Output is written at the source's *average* frame rate so duration matches the original and stays in sync with the mic; using `r_frame_rate` made the output ~2% short.
 - Audio A/B in the UI: `GET /api/preview-audio/<project>` serves an AAC copy of the original mic (source is ALAC, not playable in Chrome/Firefox), cached in `extracted/<project>/.preview/`. Same loudness as the original, only the codec changes.
 - UI layout: projects (left), tool steps (middle), large preview with one tab per available video + jobs/log (right). Original/normalized audio players live in the Normalize step.
