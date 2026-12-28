@@ -95,3 +95,18 @@ select { font:inherit; padding:5px; border-radius:6px; border:1px solid var(--li
 .annhandle { position:absolute; width:12px; height:12px; margin:-6px 0 0 -6px; background:#9333ea; border:2px solid #fff; border-radius:50%; box-sizing:border-box; z-index:3; }
 .swatches { display:flex; gap:6px; margin:6px 0; } .swatch { width:22px; height:22px; border-radius:50%; border:2px solid var(--line); padding:0; margin:0; } .swatch.on { border-color:#9333ea; box-shadow:0 0 0 2px #9333ea55; }
 textarea { font:inherit; width:100%; box-sizing:border-box; border:1px solid var(--line); border-radius:6px; padding:5px; background:var(--bg); color:var(--fg); }
+
+.seqmain { grid-column:2 / -1; }
+.seqwrap { max-width:980px; }
+.seqlist { display:flex; flex-direction:column; gap:6px; margin-bottom:10px; }
+.seqrow { display:flex; align-items:center; gap:10px; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; cursor:grab; }
+.seqrow.off { opacity:.5; }
+.seqrow.dragging { opacity:.35; }
+.seqrow .grip { color:var(--muted); letter-spacing:-2px; user-select:none; }
+.seqnum { min-width:22px; text-align:center; font-weight:700; color:var(--accent); }
+.seqcheck { flex-direction:row; align-items:center; gap:6px; margin:0; color:var(--fg); min-width:0; }
+.seqmeta { font-size:12px; margin-left:auto; white-space:nowrap; }
+.seqbtns { display:flex; } .seqbtns button { margin:0 0 0 4px; padding:2px 9px; }
+.seqsummary { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.seqsummary button { margin:0; }
+.savebar { display:flex; align-items:center; gap:10px; position:sticky; top:0; z-index:5; } .savebar button { margin:0; }

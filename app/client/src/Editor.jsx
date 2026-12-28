@@ -34,7 +34,10 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
-  const [saved, setSaved] = useState(true);
+  const [saveState, setSaveState] = useState("saved"); // saved | saving | error
+  const saved = saveState === "saved";
+  const cfgRef = useRef(null), dirty = useRef(false);
+  cfgRef.current = cfg;
   const [activeZoom, setActiveZoomRaw] = useState(null); // index of the zoom range whose area is being edited
   const [activeAnn, setActiveAnnRaw] = useState(null);   // id of the annotation group being edited
   const [activeItem, setActiveItem] = useState(null);    // id of the selected annotation item
@@ -64,17 +67,41 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
     });
   }, []);
 
+  // Settings are saved per project. Returns true when the server has stored them.
+  const save = async () => {
+    const sent = cfgRef.current;
+    if (!sent) return false;
+    setSaveState("saving");
+    const ok = await fetch(`/api/editor/${project.name}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sent), keepalive: JSON.stringify(sent).length < 60000, // lets it finish while the tab closes (browsers cap these at 64 KB)
+    }).then((r) => r.ok, () => false);
+    if (cfgRef.current === sent) { // otherwise a newer change is already waiting for its own save
+      if (ok) dirty.current = false;
+      setSaveState(ok ? "saved" : "error");
+    }
+    return ok;
+  };
+  const saveRef = useRef(save);
+  saveRef.current = save;
+
   // autosave (debounced)
   useEffect(() => {
     if (!cfg) return;
     if (!loaded.current) { loaded.current = true; return; }
-    setSaved(false);
-    const t = setTimeout(() => {
-      fetch(`/api/editor/${project.name}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) })
-        .then(() => setSaved(true));
-    }, 400);
+    dirty.current = true;
+    setSaveState("saving");
+    const t = setTimeout(() => saveRef.current(), 400);
     return () => clearTimeout(t);
   }, [cfg]);
+
+  // a change made just before switching project or closing the tab is saved immediately
+  useEffect(() => {
+    const flush = () => { if (dirty.current) saveRef.current(); };
+    const onKey = (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveRef.current(); } };
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("pagehide", flush); window.removeEventListener("keydown", onKey); flush(); };
+  }, []);
 
   // The audio element is the master clock; both videos are slaved to it.
   useEffect(() => {
@@ -137,6 +164,11 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
     return <p className="muted">This project is not extracted yet – open the Tools tab and run "Extract" first.</p>;
   if (!cfg) return <p className="muted">Loading…</p>;
 
+  // save first: a project that was never changed has no saved settings yet, and the export reads them
+  const startExport = async () => {
+    setExportOpen(false);
+    if (await save()) onExport(ex);
+  };
   const update = (patch) => setCfg((c) => fit({ ...c, ...patch }));
   const switchAudio = (audio) => {
     pendingTime.current = audioRef.current?.currentTime ?? 0; // restored in onLoadedMetadata
@@ -309,6 +341,12 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
       </div>
 
       <div className="settings">
+        <section className="savebar">
+          <button onClick={save} disabled={saveState === "saving"} title="Save this project's edits (⌘S)">Save</button>
+          <span className={saveState === "error" ? "error" : "muted"} role="status">
+            {saveState === "saved" ? "✓ All changes saved" : saveState === "saving" ? "Saving…" : "Not saved: is the server running? Press Save to retry."}
+          </span>
+        </section>
         <section>
           <h2>Camera</h2>
           {[["none", "No camera"], ["webcam.mp4", "Original"], ["webcam_blurred.mp4", "Blurred background"]].map(([f, label]) => (
@@ -434,7 +472,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
                   <option value="x264">Software (slow, smaller)</option>
                 </select>
               </label>
-              <button disabled={busy || !saved} onClick={() => { setExportOpen(false); onExport(ex); }}>Start export</button>
+              <button disabled={busy || !saved} onClick={startExport}>Start export</button>
               <button className="tab" onClick={() => setExportOpen(false)}>Cancel</button>
             </div>
           )}
@@ -452,7 +490,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
               {lastJob.status === "failed" && <span> {lastJob.log.trim().split("\n").slice(-2).join(" ")}</span>}
             </p>
           )}
-          <p className="muted">Writes extracted/{project.name}/composed.mp4 with the selected camera, audio, position, size, shape, cuts, full-screen camera ranges, screen zooms and annotations. {saved ? "Settings saved." : "Saving…"}</p>
+          <p className="muted">Writes extracted/{project.name}/composed.mp4 with the selected camera, audio, position, size, shape, cuts, full-screen camera ranges, screen zooms and annotations.</p>
         </section>
       </div>
     </div>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import Editor from "./Editor.jsx";
+import Sequence from "./Sequence.jsx";
 
 const api = (url, opts) => fetch(url, opts).then((r) => r.json());
 const post = (url, body) =>
@@ -57,6 +58,7 @@ export default function App() {
         <h1>Reframed Studio</h1>
         <nav>
           <button className={"tab" + (view === "editor" ? " active" : "")} onClick={() => setView("editor")}>Editor</button>
+          <button className={"tab" + (view === "sequence" ? " active" : "")} onClick={() => setView("sequence")}>Sequence</button>
           <button className={"tab" + (view === "tools" ? " active" : "")} onClick={() => setView("tools")}>Tools</button>
         </nav>
         {busy && <span className="muted">job running…</span>}
@@ -81,6 +83,17 @@ export default function App() {
           )}
           {error && <p className="error">{error}</p>}
         </div>
+      )}
+
+      {view === "sequence" && (
+        <main className="seqmain">
+          <Sequence
+            projects={projects} busy={busy} job={jobs.find((j) => j.command === "sequence")}
+            onRun={(params) => run("sequence", params)} onCancel={(id) => fetch(`/api/jobs/${id}`, { method: "DELETE" })}
+            onOpen={(name) => { setSel(name); setView("editor"); }}
+          />
+          {error && <p className="error">{error}</p>}
+        </main>
       )}
 
       {view === "tools" && <main>

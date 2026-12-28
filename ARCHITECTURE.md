@@ -21,10 +21,11 @@ See `AGENTS.md` for the `.frm` package format, measured performance numbers and 
 |---|---|
 | `*.frm/` | Reframed packages: `screen.mp4`, `webcam.mp4`, `mic-audio.m4a`, `project.json`, ... (git-ignored, read-only) |
 | `extracted/<project>/` | Working folder per project (git-ignored): copied tracks, `webcam_blurred.mp4`, `mic-audio_normalized.m4a`, `composed.mp4`, `editor.json`, `.preview/` cache |
-| `tools/reframed.py` | CLI: `info`, `extract`, `blur-bg`, `normalize-audio`, `compose` |
+| `tools/reframed.py` | CLI: `info`, `extract`, `blur-bg`, `normalize-audio`, `compose`, `join` |
 | `tools/.venv/` | Python venv (mediapipe 0.10.21, opencv, numpy<2) needed only by `blur-bg` |
 | `app/server/index.js` | Express API, job runner, media server |
-| `app/client/src/App.jsx` | Shell: project list, Editor/Tools tabs, job polling |
+| `app/client/src/App.jsx` | Shell: project list, Editor/Sequence/Tools tabs, job polling |
+| `app/client/src/Sequence.jsx` | Sequence tab: include / order recordings, create a sequence, open it in the Editor |
 | `app/client/src/Editor.jsx` | Player + picture-in-picture + settings + export dialog |
 | `app/client/src/Annotations.jsx` | Annotation layer (SVG rectangles/arrows + HTML text), drawing / move / resize |
 | `app/client/src/Timeline.jsx` | Waveform, selection, cuts, full-screen camera ranges |
@@ -64,17 +65,36 @@ Single file, no database. Binds to 127.0.0.1. Env: `REFRAMED_DIR` (folder holdin
 | Route | Purpose |
 |---|---|
 | `GET /api/projects` | Lists `*.frm` dirs with size, fps, sizes, Reframed camera layout, files present in `extracted/` |
+| `GET/PUT /api/sequence` | Order and selection of recordings, stored in `extracted/_sequence/sequence.json`. GET merges with the current recordings: saved order first, new ones appended, oldest first when nothing is saved. Sequences themselves are left out |
 | `GET/PUT /api/editor/:project` | Editor settings, stored in `extracted/<project>/editor.json`; PUT validates/clamps every field |
 | `GET /api/preview-audio/:project` | AAC copy of the ALAC mic track for browser playback (cached in `.preview/`) |
 | `GET /api/waveform/:project` | ~8000 peak values of the mic track (ffmpeg -> 8 kHz mono PCM -> max per bucket; cached in `.preview/waveform.json`) |
 | `POST /api/jobs` | `{command, project, options}` -> spawns the CLI. `buildArgs()` is the only place that turns UI options into CLI arguments (whitelist + clamping) |
 | `GET /api/jobs`, `GET /api/jobs/:id` | Status, `progress` (0-100), log |
-| `DELETE /api/jobs/:id` | Cancel: kills the whole process group (python + ffmpeg), deletes a partial `composed.mp4` |
+| `DELETE /api/jobs/:id` | Cancel: kills the whole process group (python + ffmpeg), deletes partial output (`composed.mp4`, or the new sequence project) |
 | `/media/<project>/<file>` | Static files from `extracted/` (range requests for video) |
 
 Jobs live in memory (lost on restart; `node --watch` restarts on every server edit). Children are
 spawned `detached` so the group can be killed. `compose` with `options.fromEditor` reads `editor.json`
 and `options.export` (`height`, `fps`, `codec`, `quality`, `encoder`).
+
+## Sequences
+
+A sequence is an ordinary `.frm` project made by joining raw recordings, so the Editor and `compose` need no
+special handling. `POST /api/jobs` with `command: "sequence"` and `options: {items}` runs two steps (`runSteps`):
+1. `reframed.py join A.frm B.frm ... -o Sequence-<date>-<time>.frm`
+2. `reframed.py extract` on the new package.
+
+How `join` works:
+- Video tracks are stream-copied with the concat demuxer. This keeps only the first file's codec headers, so
+  size, pixel format and header hash must match; otherwise it stops with a message.
+- Every track of a recording gets the length of its screen track. Track lengths differ by up to ~0.2 s and the
+  difference would otherwise add up at each join and make the sound drift. The mic is padded or trimmed to
+  the sample and stored as ALAC (lossless).
+- Full tracks are joined. Parts trimmed in Reframed become `cuts` in the new project's `editor.json`
+  (stream copy can only start on a keyframe, cuts are exact).
+- `project.json` is the first recording's, with a new name, date and trim, plus `sequenceOf: [{name, start, duration}]`,
+  which marks the project as a sequence. No cursor metadata is written.
 
 ## Client
 

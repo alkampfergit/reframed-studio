@@ -7,6 +7,7 @@ Subcommands:
   blur-bg   <frm|webcam.mp4> [opts]    blur the webcam background, keep the person sharp
   normalize-audio <frm|audio> [opts]   two-pass EBU R128 loudness normalization (YouTube: -14 LUFS)
   compose   <frm> [opts]               screen + webcam overlay + mic -> one MP4
+  join      <frm> <frm>... -o NEW.frm  join the raw tracks of several recordings into one new recording
 
 Requires: ffmpeg/ffprobe on PATH. blur-bg also needs: python3 -m venv tools/.venv && tools/.venv/bin/pip install -r tools/requirements.txt
 """
@@ -171,8 +172,8 @@ def cmd_normalize_audio(a):
     print(f"wrote {dst}", file=sys.stderr)
 
 
-def run_progress(cmd, total_seconds):
-    """Run ffmpeg with -progress and print 'PROGRESS <percent>' lines (parsed by the web app)."""
+def run_progress(cmd, total_seconds, lo=0.0, hi=100.0):
+    """Run ffmpeg with -progress and print 'PROGRESS <percent>' lines (parsed by the web app), scaled to lo..hi."""
     print("+", " ".join(map(str, cmd)), file=sys.stderr, flush=True)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
     last = -1.0
@@ -184,10 +185,10 @@ def run_progress(cmd, total_seconds):
                 continue
             if pct - last >= 0.5:
                 last = pct
-                print(f"PROGRESS {pct:.1f}", file=sys.stderr, flush=True)
+                print(f"PROGRESS {lo + pct * (hi - lo) / 100:.1f}", file=sys.stderr, flush=True)
     if proc.wait():
         sys.exit(proc.returncode)
-    print("PROGRESS 100", file=sys.stderr, flush=True)
+    print(f"PROGRESS {hi:.1f}", file=sys.stderr, flush=True)
 
 
 def make_mask(w, h, r):
@@ -348,6 +349,8 @@ def cmd_compose(a):
     import time
     frm = Path(a.frm)
     p = load_project(frm)
+    if not a.webcam and not (frm / "webcam.mp4").exists():
+        a.no_webcam = True  # recorded without a camera
     e = p["editorState"]
     sw, sh = p["screenSize"]["width"], p["screenSize"]["height"]
     lay = e["cameraLayout"]
@@ -554,7 +557,7 @@ def cmd_compose(a):
 
     cmd = ["ffmpeg", "-y", "-hide_banner", "-v", "warning", "-nostats", "-progress", "pipe:1", *inputs,
            "-filter_complex", graph, "-map", "[v]", "-map", amap, *encoder_args(a, ow, oh),
-           "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", "-shortest", str(out)]
+           "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", f"{total:.3f}", "-shortest", str(out)]
     t0 = time.time()
     try:
         run_progress(cmd, total)
@@ -565,6 +568,83 @@ def cmd_compose(a):
     dt = time.time() - t0
     print(f"wrote {out}: {ow}x{oh}, {total:.1f}s of video ({len(pieces)} piece(s)), {out.stat().st_size / 1e6:.1f} MB "
           f"in {dt:.1f}s ({total / max(dt, 1e-6):.1f}x realtime)", file=sys.stderr)
+
+
+def video_format(path):
+    """What must be identical for two video tracks to be joined without re-encoding (incl. the codec headers)."""
+    out = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_data_hash", "md5", "-show_entries",
+                                   "stream=codec_name,width,height,pix_fmt,extradata_hash", "-of", "json", str(path)])
+    return json.loads(out)["streams"][0]
+
+
+def cmd_join(a):
+    """Join the raw tracks of several recordings into a new .frm package, to be edited like any other recording."""
+    from datetime import datetime, timezone
+    frms, out = [Path(f) for f in a.frms], Path(a.output)
+    if out.suffix != ".frm":
+        sys.exit("the output must be a new .frm package")
+    if out.exists():
+        sys.exit(f"{out} already exists")
+    projects = [load_project(f) for f in frms]
+    cams = [(f / "webcam.mp4").exists() for f in frms]
+    if any(cams) and not all(cams):
+        sys.exit("cannot join recordings with and without a camera; without: "
+                 + ", ".join(f.stem for f, c in zip(frms, cams) if not c))
+    videos = ["screen.mp4"] + (["webcam.mp4"] if cams[0] else [])
+    for t in videos:
+        first = video_format(frms[0] / t)
+        for f in frms[1:]:
+            other = video_format(f / t)
+            if (other["width"], other["height"]) != (first["width"], first["height"]):
+                sys.exit(f"{t} has a different size: {frms[0].stem} is {first['width']}x{first['height']}, "
+                         f"{f.stem} is {other['width']}x{other['height']}")
+            if other != first:
+                sys.exit(f"{t} of {f.stem} was recorded with different video settings than {frms[0].stem}, "
+                         "so they cannot be joined without re-encoding")
+
+    # Every track of a recording gets the length of its screen track. Tracks differ by up to ~0.2 s, and
+    # without this the difference would add up at every join and the sound would drift.
+    lengths = [probe(f / "screen.mp4")[3] for f in frms]
+    starts = [sum(lengths[:i]) for i in range(len(frms))]
+    total = sum(lengths)
+    out.mkdir(parents=True)
+    try:
+        for k, t in enumerate(videos):
+            lst = out / "concat.txt"
+            quoted = [str((f / t).resolve()).replace("'", "'\\''") for f in frms]
+            lst.write_text("".join(f"file '{q}'\noutpoint {d:.6f}\nduration {d:.6f}\n" for q, d in zip(quoted, lengths)))
+            run_progress(["ffmpeg", "-y", "-hide_banner", "-v", "error", "-nostats", "-progress", "pipe:1", "-f", "concat", "-safe", "0",
+                          "-i", str(lst), "-map", "0:v:0", "-c", "copy", str(out / t)], total, k * 20, (k + 1) * 20)
+            lst.unlink()
+        inputs, g = [], []
+        for i, (f, d) in enumerate(zip(frms, lengths)):
+            mic = f / "mic-audio.m4a"  # a recording without a microphone track becomes silence
+            inputs += ["-i", str(mic)] if mic.exists() else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+            g.append(f"[{i}:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration={d:.6f},asetpts=PTS-STARTPTS[a{i}]")
+        g.append("".join(f"[a{i}]" for i in range(len(frms))) + f"concat=n={len(frms)}:v=0:a=1[a]")
+        run_progress(["ffmpeg", "-y", "-hide_banner", "-v", "error", "-nostats", "-progress", "pipe:1", *inputs, "-filter_complex", ";".join(g),
+                      "-map", "[a]", "-c:a", "alac", str(out / "mic-audio.m4a")], total, len(videos) * 20, 100)
+
+        p = json.loads(json.dumps(projects[0]))
+        p.update(name=out.stem, createdAt=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 hasMicrophoneAudio=True, hasSystemAudio=False, hasCursorMetadata=False,
+                 sequenceOf=[{"name": f.stem, "start": round(s, 3), "duration": round(d, 3)} for f, s, d in zip(frms, starts, lengths)])
+        p["editorState"].update(trimStartSeconds=0, trimEndSeconds=total)
+        (out / "project.json").write_text(json.dumps(p, indent=2))
+
+        # Parts trimmed in Reframed become cuts in the editor: exact, visible and reversible.
+        cuts = []
+        for q, s, d in zip(projects, starts, lengths):
+            ts, te = q["editorState"]["trimStartSeconds"], q["editorState"]["trimEndSeconds"]
+            cuts += [{"start": round(s + x, 3), "end": round(s + y, 3)} for x, y in ((0, ts), (te, d)) if y - x > 0.05]
+        if cuts:
+            ed = out.parent / "extracted" / out.stem / "editor.json"
+            ed.parent.mkdir(parents=True, exist_ok=True)
+            ed.write_text(json.dumps({"cuts": cuts}, indent=2))
+    except BaseException:
+        shutil.rmtree(out, ignore_errors=True)
+        raise
+    print(f"wrote {out}: {len(frms)} recordings, {total:.1f}s", file=sys.stderr)
 
 
 def main():
@@ -616,6 +696,7 @@ def main():
     s.add_argument("--encoder", choices=["videotoolbox", "x264"], default="videotoolbox",
                    help="videotoolbox = Apple hardware decode + encode, x264 = software")
     s.set_defaults(f=cmd_compose)
+    s = sp.add_parser("join"); s.add_argument("frms", nargs="+"); s.add_argument("-o", "--output", required=True); s.set_defaults(f=cmd_join)
     a = ap.parse_args()
     a.f(a)
 

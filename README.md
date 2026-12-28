@@ -76,7 +76,21 @@ Open <http://localhost:5173>. The API listens on `127.0.0.1:3001` only.
 5. **Export…** Pick resolution, frame rate, format and quality, then start. The result is
    `extracted/<project>/composed.mp4`.
 
-Editor settings are saved per project, so you can close the browser and continue later.
+Every recording or sequence is its own project. Edits are saved automatically after each change (**Save** or ⌘S
+saves at once, the text next to the button shows the state), so you can close the browser and continue later.
+
+### Sequences (several recordings in one video)
+
+1. **Sequence tab.** Lists every recording, oldest first by default (the capture date). Tick the ones to
+   include and drag them, or use the ↑/↓ buttons, to set the order.
+2. **Create sequence** joins them into a new project, `Sequence-<date>-<time>.frm`. The video is copied, not
+   re-encoded, so this takes seconds.
+3. **Open in Editor** and edit the whole sequence like any other recording, then export it once.
+
+The recordings must have the same screen size, and either all or none must have a camera. Edits made on the
+individual recordings are not carried over; parts trimmed in Reframed show up as cuts. The original
+recordings are not changed. A sequence is a copy: it uses disk space and does not follow later changes to
+its recordings. To remove one, delete `Sequence-….frm` and `extracted/Sequence-…`.
 
 ### Keyboard
 

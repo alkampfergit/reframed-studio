@@ -45,8 +45,10 @@ app.get("/api/projects", (_req, res) => {
         dir,
         name: stem(dir),
         fps: p?.fps,
+        createdAt: projectDate(dir),
         screenSize: p?.screenSize,
         webcamSize: p?.webcamSize,
+        sequence: !!p?.sequenceOf, // created on the Sequence tab
         trim: p && [p.editorState.trimStartSeconds, p.editorState.trimEndSeconds],
         extracted: outFiles,
         camera: p && {
@@ -181,12 +183,107 @@ app.get("/api/waveform/:project", (req, res) => {
   });
 });
 
+// ---- sequences: several recordings joined into one new, editable recording, in the order chosen on the Sequence tab ----
+const SEQ_DIR = path.join(EXTRACTED, "_sequence");
+const seqFile = path.join(SEQ_DIR, "sequence.json");
+const projectDir = (name) => frmDirs().find((d) => stem(d) === name);
+// "file date" of a recording: the capture time from project.json, else the package's creation time on disk
+const projectDate = (dir) => {
+  const p = readProject(dir);
+  if (p?.createdAt) return p.createdAt;
+  const st = fs.statSync(path.join(WORKSPACE, dir));
+  return new Date(st.birthtimeMs || st.mtimeMs).toISOString();
+};
+// Saved order first (new recordings are appended, oldest first); with no saved order, oldest to newest.
+function sequenceItems() {
+  const dirs = frmDirs().filter((d) => !readProject(d)?.sequenceOf); // a sequence is not an ingredient of another one
+  const known = new Set(dirs.map(stem));
+  let saved = [];
+  try { saved = JSON.parse(fs.readFileSync(seqFile, "utf8")).items || []; } catch { /* no sequence yet */ }
+  const seen = new Set();
+  const out = [];
+  for (const it of saved) {
+    if (!known.has(it.name) || seen.has(it.name)) continue;
+    seen.add(it.name);
+    out.push({ name: it.name, include: it.include !== false });
+  }
+  const fresh = dirs
+    .filter((d) => !seen.has(stem(d)))
+    .map((d) => ({ d, name: stem(d), t: Date.parse(projectDate(d)) || 0 }))
+    .sort((a, b) => a.t - b.t)
+    .map(({ name }) => ({ name, include: true }));
+  return [...out, ...fresh];
+}
+app.get("/api/sequence", (_req, res) => res.json({ items: sequenceItems() }));
+app.put("/api/sequence", (req, res) => {
+  const known = new Set(frmDirs().map(stem));
+  const items = (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 200)
+    .map((it) => ({ name: String(it?.name ?? ""), include: it?.include !== false }))
+    .filter((it) => known.has(it.name));
+  fs.mkdirSync(SEQ_DIR, { recursive: true });
+  fs.writeFileSync(seqFile, JSON.stringify({ items }, null, 2));
+  res.json({ items: sequenceItems() });
+});
+
 // ---- jobs ----
 const jobs = new Map();
 let seq = 0;
 
+// The compose arguments for one recording -> out.
+function composeArgs(project, options, out) {
+  const dir = projectDir(project);
+  if (!dir) throw new Error("unknown project");
+  const frm = path.join(WORKSPACE, dir);
+  const outDir = path.join(EXTRACTED, project);
+  const blur = path.join(outDir, "webcam_blurred.mp4");
+  const args = ["compose", frm, "-o", out];
+  const ex = options.export || {};
+  const height = [0, 720, 1080, 1440, 2160].includes(+ex.height) ? +ex.height : 0;
+  const fps = [0, 24, 30, 60].includes(+ex.fps) ? +ex.fps : 0;
+  args.push(
+    "--height", String(height), "--fps", String(fps),
+    "--codec", ex.codec === "hevc" ? "hevc" : "h264",
+    "--quality", ["high", "medium", "low"].includes(ex.quality) ? ex.quality : "high",
+    "--encoder", ex.encoder === "x264" ? "x264" : "videotoolbox",
+  );
+  let useBlurred = !!options.useBlurred, useNormalized = !!options.useNormalized;
+  const ed = options.fromEditor ? readEditor(project) : null;
+  if (options.fromEditor && !ed) throw new Error("no editor settings saved for this project");
+  const noCamera = !fs.existsSync(path.join(frm, "webcam.mp4")); // recorded without a camera
+  if (noCamera && !ed) args.push("--no-webcam");
+  if (ed) {
+    // export exactly what the editor shows
+    useBlurred = ed.camera === "webcam_blurred.mp4";
+    useNormalized = ed.audio === "normalized";
+    if (ed.camera === "none" || noCamera) args.push("--no-webcam");
+    else args.push("--cam-x", String(ed.x), "--cam-y", String(ed.y), "--cam-width", String(ed.w), ...(ed.mirror ? ["--mirror"] : []),
+      "--cam-shape", ed.shape === "circle" ? "circle" : "rect", "--cam-radius", String(num(ed.radius, 0, 50, 0) / 100),
+      "--cam-zoom", String(num(ed.zoom, 1, 4, 1)), "--cam-fx", String(num(ed.fx, 0, 1, 0.5)), "--cam-fy", String(num(ed.fy, 0, 1, 0.5)));
+    if (ed.cuts?.length) args.push("--cuts", ed.cuts.map((c) => `${c.start.toFixed(3)}-${c.end.toFixed(3)}`).join(","));
+    if (ed.annotations?.some((g) => g.items.length)) args.push("--annotations", editorFile(project));
+    if (ed.zooms?.length) {
+      args.push("--zooms", ed.zooms.map((z) => [z.start, z.end, z.x, z.y, z.w].map((n) => n.toFixed(4)).join("-")).join(","),
+        "--zoom-fade", String(num(ed.zfade, 0, 3, 0.6)));
+    }
+    if (ed.camera !== "none" && !noCamera && ed.fulls?.length) {
+      args.push("--fulls", ed.fulls.map((c) => `${c.start.toFixed(3)}-${c.end.toFixed(3)}`).join(","), "--fade", String(num(ed.fade, 0, 3, 0.5)));
+    }
+  }
+  if (useBlurred && !noCamera) {
+    if (!fs.existsSync(blur)) throw new Error(`${project}: webcam_blurred.mp4 missing, run blur-bg first`);
+    args.push("--webcam", blur);
+  }
+  const norm = path.join(outDir, "mic-audio_normalized.m4a");
+  if (useNormalized) {
+    if (!fs.existsSync(norm)) throw new Error(`${project}: mic-audio_normalized.m4a missing, run normalize-audio first`);
+    args.push("--audio", norm);
+  }
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  return args;
+}
+
 function buildArgs({ command, project, options = {} }) {
-  const dir = frmDirs().find((d) => stem(d) === project);
+  const dir = projectDir(project);
   if (!dir) throw new Error("unknown project");
   const frm = path.join(WORKSPACE, dir);
   const out = path.join(EXTRACTED, project);
@@ -218,92 +315,91 @@ function buildArgs({ command, project, options = {} }) {
       if (options.measureOnly) args.push("--measure-only");
       return args;
     }
-    case "compose": {
-      const blur = path.join(out, "webcam_blurred.mp4");
-      const args = ["compose", frm, "-o", path.join(out, "composed.mp4")];
-      const ex = options.export || {};
-      const height = [0, 720, 1080, 1440, 2160].includes(+ex.height) ? +ex.height : 0;
-      const fps = [0, 24, 30, 60].includes(+ex.fps) ? +ex.fps : 0;
-      args.push(
-        "--height", String(height), "--fps", String(fps),
-        "--codec", ex.codec === "hevc" ? "hevc" : "h264",
-        "--quality", ["high", "medium", "low"].includes(ex.quality) ? ex.quality : "high",
-        "--encoder", ex.encoder === "x264" ? "x264" : "videotoolbox",
-      );
-      const ed = options.fromEditor && readEditor(project);
-      if (options.fromEditor && !ed) throw new Error("no editor settings saved for this project");
-      if (ed) {
-        // export exactly what the editor shows
-        options = { useBlurred: ed.camera === "webcam_blurred.mp4", useNormalized: ed.audio === "normalized" };
-        if (ed.camera === "none") args.push("--no-webcam");
-        else args.push("--cam-x", String(ed.x), "--cam-y", String(ed.y), "--cam-width", String(ed.w), ...(ed.mirror ? ["--mirror"] : []),
-          "--cam-shape", ed.shape === "circle" ? "circle" : "rect", "--cam-radius", String(num(ed.radius, 0, 50, 0) / 100),
-          "--cam-zoom", String(num(ed.zoom, 1, 4, 1)), "--cam-fx", String(num(ed.fx, 0, 1, 0.5)), "--cam-fy", String(num(ed.fy, 0, 1, 0.5)));
-        if (ed.cuts?.length) args.push("--cuts", ed.cuts.map((c) => `${c.start.toFixed(3)}-${c.end.toFixed(3)}`).join(","));
-        if (ed.annotations?.some((g) => g.items.length)) args.push("--annotations", editorFile(project));
-        if (ed.zooms?.length) {
-          args.push("--zooms", ed.zooms.map((z) => [z.start, z.end, z.x, z.y, z.w].map((n) => n.toFixed(4)).join("-")).join(","),
-            "--zoom-fade", String(num(ed.zfade, 0, 3, 0.6)));
-        }
-        if (ed.camera !== "none" && ed.fulls?.length) {
-          args.push("--fulls", ed.fulls.map((c) => `${c.start.toFixed(3)}-${c.end.toFixed(3)}`).join(","), "--fade", String(num(ed.fade, 0, 3, 0.5)));
-        }
-      }
-      if (options.useBlurred) {
-        if (!fs.existsSync(blur)) throw new Error("webcam_blurred.mp4 missing, run blur-bg first");
-        args.push("--webcam", blur);
-      }
-      const norm = path.join(out, "mic-audio_normalized.m4a");
-      if (options.useNormalized) {
-        if (!fs.existsSync(norm)) throw new Error("mic-audio_normalized.m4a missing, run normalize-audio first");
-        args.push("--audio", norm);
-      }
-      fs.mkdirSync(out, { recursive: true });
-      return args;
-    }
+    case "compose":
+      return composeArgs(project, options, path.join(out, "composed.mp4"));
     default:
       throw new Error("unknown command");
   }
 }
 
+// Sequence: join the raw tracks of the selected recordings into a new .frm project, then extract it so it can be edited.
+function sequenceJob(options) {
+  const known = new Set(sequenceItems().map((i) => i.name));
+  const names = (Array.isArray(options.items) ? options.items : []).map(String).filter((n) => known.has(n));
+  if (names.length < 2) throw new Error("select at least two recordings");
+  const d = new Date(), two = (n) => String(n).padStart(2, "0");
+  const name = `Sequence-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+  const pkg = path.join(WORKSPACE, `${name}.frm`);
+  if (fs.existsSync(pkg)) throw new Error(`${name} already exists, try again`);
+  const step = (...args) => ({ cmd: PYTHON, args: ["-I", CLI, ...args] });
+  return {
+    project: name,
+    steps: [step("join", ...names.map((n) => path.join(WORKSPACE, projectDir(n))), "-o", pkg), step("extract", pkg)],
+    outputs: [pkg, path.join(EXTRACTED, name)], // both are new, so a cancelled or failed job can remove them
+  };
+}
+
+function runChild(job, cmd, args, onProgress) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { cwd: WORKSPACE, detached: true });
+    job.child = child;
+    // Split output into lines; "PROGRESS <pct>" lines update the progress instead of the log
+    let buf = "";
+    const line = (l) => {
+      const m = /^PROGRESS ([\d.]+)$/.exec(l);
+      if (m) onProgress(Math.min(100, +m[1]));
+      else job.log += l + "\n";
+    };
+    const add = (b) => {
+      const lines = (buf + b.toString().replace(/\r/g, "\n")).split("\n");
+      buf = lines.pop();
+      lines.forEach(line);
+    };
+    child.stdout.on("data", add);
+    child.stderr.on("data", add);
+    child.on("error", (e) => { job.log += `spawn error: ${e.message}\n`; resolve(-1); });
+    child.on("close", (code) => {
+      if (buf) line(buf);
+      job.child = null;
+      resolve(code);
+    });
+  });
+}
+
+async function runSteps(job, { steps, outputs = [] }) {
+  for (let i = 0; i < steps.length && job.status === "running"; i++) {
+    const s = steps[i];
+    if (steps.length > 1) job.log += `\n▸ step ${i + 1}/${steps.length}\n`;
+    const code = await runChild(job, s.cmd, s.args, (pct) => { job.progress = ((i + pct / 100) / steps.length) * 100; });
+    if (job.status !== "running") break; // cancelled while this step ran
+    if (code !== 0) job.status = "failed";
+  }
+  if (job.status === "running") job.status = "done";
+  if (job.status === "done") job.progress = 100;
+  if (job.status === "cancelled" || job.status === "failed") for (const f of outputs) fs.rmSync(f, { recursive: true, force: true });
+  job.endedAt = Date.now();
+}
+
 app.post("/api/jobs", (req, res) => {
-  let args;
+  const command = req.body?.command;
+  let plan;
   try {
-    args = buildArgs(req.body);
+    plan = command === "sequence"
+      ? sequenceJob(req.body.options || {})
+      : { steps: [{ cmd: PYTHON, args: ["-I", CLI, ...buildArgs(req.body)] }], outputs: command === "compose" ? [path.join(EXTRACTED, req.body.project, "composed.mp4")] : [] };
   } catch (e) {
     return res.status(400).json({ error: e.message });
   }
   const id = ++seq;
-  const job = { id, command: req.body.command, project: req.body.project, status: "running", progress: 0, log: "", startedAt: Date.now() };
+  const job = { id, command, project: plan.project ?? req.body.project, status: "running", progress: 0, log: "", startedAt: Date.now() };
   jobs.set(id, job);
-  const child = spawn(PYTHON, ["-I", CLI, ...args], { cwd: WORKSPACE, detached: true });
-  // Split output into lines; "PROGRESS <pct>" lines update job.progress instead of the log
-  let buf = "";
-  const line = (l) => {
-    const m = /^PROGRESS ([\d.]+)$/.exec(l);
-    if (m) job.progress = Math.min(100, +m[1]);
-    else job.log += l + "\n";
-  };
-  const add = (b) => {
-    const lines = (buf + b.toString().replace(/\r/g, "\n")).split("\n");
-    buf = lines.pop();
-    lines.forEach(line);
-  };
-  child.stdout.on("data", add);
-  child.stderr.on("data", add);
-  child.on("error", (e) => { job.log += `spawn error: ${e.message}\n`; job.status = "failed"; });
-  child.on("close", (code) => {
-    if (buf) line(buf);
-    if (job.status === "running") job.status = code === 0 ? "done" : "failed";
-    if (job.status === "done") job.progress = 100;
-    job.endedAt = Date.now();
-  });
   job.cancel = () => {
     if (job.status !== "running") return;
     job.status = "cancelled";
-    try { process.kill(-child.pid, "SIGTERM"); } catch { child.kill("SIGTERM"); } // whole group: python + ffmpeg
-    if (job.command === "compose") child.once("close", () => fs.rmSync(path.join(EXTRACTED, job.project, "composed.mp4"), { force: true }));
+    const c = job.child;
+    if (c) { try { process.kill(-c.pid, "SIGTERM"); } catch { c.kill("SIGTERM"); } } // whole group: python + ffmpeg
   };
+  runSteps(job, plan);
   res.json({ id });
 });
 
