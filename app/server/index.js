@@ -244,7 +244,7 @@ function composeArgs(project, options, out) {
     "--height", String(height), "--fps", String(fps),
     "--codec", ex.codec === "hevc" ? "hevc" : "h264",
     "--quality", ["high", "medium", "low"].includes(ex.quality) ? ex.quality : "high",
-    "--encoder", ex.encoder === "x264" ? "x264" : "videotoolbox",
+    "--encoder", ex.encoder === "videotoolbox" ? "videotoolbox" : "x264",
   );
   let useBlurred = !!options.useBlurred, useNormalized = !!options.useNormalized;
   const ed = options.fromEditor ? readEditor(project) : null;

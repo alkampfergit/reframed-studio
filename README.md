@@ -9,7 +9,7 @@ Reframed saves (screen, webcam and microphone as separate tracks) and lets you:
 - preview screen + camera + audio together, with the camera as picture-in-picture
   (drag, resize, rectangle or circle, rounded corners, zoom, mirror)
 - cut sections out, using an audio waveform to spot the pauses
-- export one MP4 with hardware-accelerated encoding, a progress bar and cancel
+- export one MP4 with a choice of software or Apple hardware encoding, a progress bar and cancel
 
 Everything runs on your machine. Your original `.frm` projects are never modified; all generated
 files go to an `extracted/` folder next to them.
@@ -18,7 +18,7 @@ files go to an `extracted/` folder next to them.
 
 ## Requirements
 
-- macOS on Apple Silicon (export and blur use the VideoToolbox hardware encoder)
+- macOS on Apple Silicon (blur, and optionally export, use the VideoToolbox hardware encoder)
 - [ffmpeg](https://ffmpeg.org) on your `PATH` (`brew install ffmpeg`)
 - Node.js 20 or newer
 - Python 3.9 to 3.12 (only the background blur needs extra Python packages)
@@ -125,9 +125,11 @@ Run any command with `--help` for all options.
 
 ## Tips
 
-- Exporting at 30 fps is the fastest option. The hardware encoder is the bottleneck, and screen
-  recordings often carry more than 60 frames per second.
-- Low GPU usage during export is normal: encoding runs on the Mac's dedicated video engine.
+- Exporting at 30 fps is the fastest option. Encoding is the bottleneck, and screen recordings often
+  carry more than 60 frames per second.
+- Encoder: *Software* (default) gives much smaller files and is faster for slides and screens. *Apple
+  hardware* can be faster when the camera fills the screen, and leaves the CPU free for other work.
+- Low GPU usage during export is normal: neither encoder runs on the GPU cores.
 - If the blur edge around you flickers, raise *Smoothing*; if parts of the background stay sharp,
   raise *Mask threshold*.
 - Normalization may land a little under the target when the recording has very loud peaks.

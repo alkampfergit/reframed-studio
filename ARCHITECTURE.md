@@ -115,7 +115,11 @@ How `join` works:
 
 ## Performance notes (measured on this M5)
 
-- Export speed is limited by the VideoToolbox hardware encoder: about 250 frames/s at 1920x1112,
+- Export uses the software encoder (libx264/libx265 `veryfast`) by default. Hardware vs software, H.264, 30 fps:
+  slides 1362x766 (53 s) 3.6 s / 35.4 MB vs 1.6 s / 3.4 MB; screen + camera bubble 1920x1112 (30 s) 4.7 s / 44.4 MB vs
+  3.8 s / 3.8 MB; full-screen camera (30 s) 3.7 s / 47.8 MB vs 4.7 s / 24.5 MB. Hardware uses a fixed bitrate, software
+  a constant quality (CRF), hence the sizes.
+- With `--encoder videotoolbox`, export speed is limited by the hardware encoder: about 250 frames/s at 1920x1112,
   with or without filters, H.264 or HEVC, hardware or software decode. Decode alone is 12-20x realtime.
 - Decode/encode run on the media engine, not the GPU, so Activity Monitor's GPU graph stays low.
   This ffmpeg build has no GPU overlay filter (only `scale_vt`, `transpose_vt`), so compositing is on CPU;

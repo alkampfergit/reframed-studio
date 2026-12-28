@@ -5,9 +5,13 @@ import AnnotationLayer, { COLORS, uid } from "./Annotations.jsx";
 const fmtT = (t = 0) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-const EXPORT_DEFAULTS = { height: 0, fps: 30, codec: "h264", quality: "high", encoder: "videotoolbox" };
+const EXPORT_DEFAULTS = { height: 0, fps: 30, codec: "h264", quality: "high", encoder: "x264", v: 2 };
 const loadExport = () => {
-  try { return { ...EXPORT_DEFAULTS, ...JSON.parse(localStorage.getItem("reframed.export") || "{}") }; } catch { return EXPORT_DEFAULTS; }
+  try {
+    const stored = JSON.parse(localStorage.getItem("reframed.export") || "{}");
+    if (stored.v !== EXPORT_DEFAULTS.v) delete stored.encoder; // chosen when hardware was the default: use the new one
+    return { ...EXPORT_DEFAULTS, ...stored, v: EXPORT_DEFAULTS.v };
+  } catch { return EXPORT_DEFAULTS; }
 };
 
 export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
@@ -35,7 +39,6 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
   const [saveState, setSaveState] = useState("saved"); // saved | saving | error
-  const saved = saveState === "saved";
   const cfgRef = useRef(null), dirty = useRef(false);
   cfgRef.current = cfg;
   const [activeZoom, setActiveZoomRaw] = useState(null); // index of the zoom range whose area is being edited
@@ -342,7 +345,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
 
       <div className="settings">
         <section className="savebar">
-          <button onClick={save} disabled={saveState === "saving"} title="Save this project's edits (⌘S)">Save</button>
+          <button onClick={save} title="Save this project's edits (⌘S)">Save</button>
           <span className={saveState === "error" ? "error" : "muted"} role="status">
             {saveState === "saved" ? "✓ All changes saved" : saveState === "saving" ? "Saving…" : "Not saved: is the server running? Press Save to retry."}
           </span>
@@ -433,7 +436,7 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
         </section>
         <section>
           <h2>Export</h2>
-          {!exportOpen && !exporting && <button disabled={busy || !saved} onClick={() => setExportOpen(true)}>Export…</button>}
+          {!exportOpen && !exporting && <button disabled={busy} title={busy ? "Another job is running" : undefined} onClick={() => setExportOpen(true)}>Export…</button>}
           {exportOpen && !exporting && (
             <div className="exportform">
               <label>Resolution
@@ -468,11 +471,11 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
               </label>
               <label>Encoder
                 <select value={ex.encoder} onChange={setExport("encoder")}>
-                  <option value="videotoolbox">Apple hardware (fast)</option>
-                  <option value="x264">Software (slow, smaller)</option>
+                  <option value="x264">Software (recommended, much smaller file)</option>
+                  <option value="videotoolbox">Apple hardware (low CPU use, large file)</option>
                 </select>
               </label>
-              <button disabled={busy || !saved} onClick={startExport}>Start export</button>
+              <button disabled={busy} title={busy ? "Another job is running" : undefined} onClick={startExport}>Start export</button>
               <button className="tab" onClick={() => setExportOpen(false)}>Cancel</button>
             </div>
           )}

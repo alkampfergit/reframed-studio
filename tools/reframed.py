@@ -693,7 +693,7 @@ def main():
     s.add_argument("--fps", type=int, default=0, help="output frame rate (0 = same as the recording)")
     s.add_argument("--codec", choices=["h264", "hevc"], default="h264")
     s.add_argument("--quality", choices=["high", "medium", "low"], default="high")
-    s.add_argument("--encoder", choices=["videotoolbox", "x264"], default="videotoolbox",
+    s.add_argument("--encoder", choices=["videotoolbox", "x264"], default="x264",
                    help="videotoolbox = Apple hardware decode + encode, x264 = software")
     s.set_defaults(f=cmd_compose)
     s = sp.add_parser("join"); s.add_argument("frms", nargs="+"); s.add_argument("-o", "--output", required=True); s.set_defaults(f=cmd_join)
