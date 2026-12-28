@@ -471,8 +471,8 @@ export default function Editor({ project, busy, lastJob, onExport, onCancel }) {
               </label>
               <label>Encoder
                 <select value={ex.encoder} onChange={setExport("encoder")}>
-                  <option value="x264">Software (recommended, much smaller file)</option>
-                  <option value="videotoolbox">Apple hardware (low CPU use, large file)</option>
+                  <option value="x264">Software (recommended)</option>
+                  <option value="videotoolbox">Apple hardware (low CPU use, larger file)</option>
                 </select>
               </label>
               <button disabled={busy} title={busy ? "Another job is running" : undefined} onClick={startExport}>Start export</button>

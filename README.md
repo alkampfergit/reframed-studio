@@ -127,7 +127,7 @@ Run any command with `--help` for all options.
 
 - Exporting at 30 fps is the fastest option. Encoding is the bottleneck, and screen recordings often
   carry more than 60 frames per second.
-- Encoder: *Software* (default) gives much smaller files and is faster for slides and screens. *Apple
+- Encoder: *Software* (default) gives smaller files and is faster for slides and screens. *Apple
   hardware* can be faster when the camera fills the screen, and leaves the CPU free for other work.
 - Low GPU usage during export is normal: neither encoder runs on the GPU cores.
 - If the blur edge around you flickers, raise *Smoothing*; if parts of the background stay sharp,

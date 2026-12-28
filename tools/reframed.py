@@ -202,14 +202,14 @@ def make_mask(w, h, r):
     return path
 
 
-def encoder_args(a, width, height):
+def encoder_args(a):
     hevc = a.codec == "hevc"
     if a.encoder == "x264":  # software
         return ["-c:v", "libx265" if hevc else "libx264", "-preset", "veryfast",
                 "-crf", {"high": "18", "medium": "22", "low": "26"}[a.quality]] + (["-tag:v", "hvc1"] if hevc else [])
-    # Apple VideoToolbox hardware encoder; bitrate scaled from a 1080p reference
-    mbps = {"high": 12, "medium": 7, "low": 4}[a.quality] * (width * height) / (1920 * 1080) * (0.65 if hevc else 1)
-    return ["-c:v", "hevc_videotoolbox" if hevc else "h264_videotoolbox", "-b:v", f"{max(mbps, 1):.1f}M",
+    # Apple hardware encoder at constant quality (Apple Silicon only): a still picture then costs almost nothing.
+    # 70 matches the software encoder's "high" (CRF 18) on camera footage.
+    return ["-c:v", "hevc_videotoolbox" if hevc else "h264_videotoolbox", "-q:v", {"high": "70", "medium": "60", "low": "50"}[a.quality],
             "-allow_sw", "1"] + (["-tag:v", "hvc1"] if hevc else [])
 
 
@@ -556,7 +556,7 @@ def cmd_compose(a):
     graph = ";".join(g)
 
     cmd = ["ffmpeg", "-y", "-hide_banner", "-v", "warning", "-nostats", "-progress", "pipe:1", *inputs,
-           "-filter_complex", graph, "-map", "[v]", "-map", amap, *encoder_args(a, ow, oh),
+           "-filter_complex", graph, "-map", "[v]", "-map", amap, *encoder_args(a),
            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", f"{total:.3f}", "-shortest", str(out)]
     t0 = time.time()
     try:
