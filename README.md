@@ -64,7 +64,7 @@ Open <http://localhost:5173>. The API listens on `127.0.0.1:3001` only.
 ## Typical workflow
 
 The **Help tab** explains how to record a video, starting with how to get a full HD (1920x1080) recording of a
-Keynote slideshow.
+Keynote slideshow or a Visual Studio Code window.
 
 1. **Tools tab → Extract.** Copies the tracks out of the selected project. Do this first.
 2. **Tools tab → Blur background** (optional). Creates a blurred copy of the webcam.

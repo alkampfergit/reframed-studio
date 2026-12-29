@@ -2,6 +2,8 @@ import { useState } from "react";
 
 const RESIZE = `osascript -e 'tell application id "com.apple.Keynote" to set bounds of window 1 to {760, 100, 2680, 1180}'`;
 const CHECK = `osascript -e 'tell application id "com.apple.Keynote" to get {name, bounds} of window 1'`;
+const VSCODE_RESIZE = `window.moveTo(760, 100); window.resizeTo(1920, 1080);`;
+const VSCODE_CHECK = `[window.outerWidth, window.outerHeight]`;
 
 function Command({ text }) {
   const [state, setState] = useState("Copy");
@@ -24,8 +26,9 @@ export default function Help() {
       <h2>How to record a video</h2>
 
       <section>
-        <h3>1. Set the presentation window to full HD (1920x1080)</h3>
-        <p>Reframed records a window at the size it has on the screen, so set the size before you record.</p>
+        <h3>1. Set the window to full HD (1920x1080)</h3>
+        <p>Reframed records a window at the size it has on the screen, so set the size before you record. Follow the steps for the app you want to record.</p>
+        <h4>Keynote presentation</h4>
         <ol>
           <li>In Keynote choose <b>Play › In Window</b> and start the slideshow.</li>
           <li>
@@ -45,12 +48,33 @@ export default function Help() {
           <li><b>The slide size can stay as it is</b> if it is 16:9, for example 960x540. To see it, click <b>Document</b> in the Keynote toolbar and look at <b>Slide Size</b> at the bottom of the sidebar.</li>
           <li><b>To avoid the terminal,</b> create a shortcut in the Shortcuts app with the action <b>Run AppleScript</b>. The script is the part of the first command between the single quotes.</li>
         </ul>
+
+        <h4>Visual Studio Code</h4>
+        <p>The Keynote command doesn't work here, so use VS Code's own developer console. The steps are the same for VS Code Insiders.</p>
+        <ol>
+          <li>Click the VS Code window you want to record and make sure it is not full screen.</li>
+          <li>Press <b>Cmd+Shift+P</b> and run <b>Developer: Toggle Developer Tools</b>.</li>
+          <li>
+            In the <b>Console</b> tab, paste this and press Enter:
+            <Command text={VSCODE_RESIZE} />
+            <span className="muted">The first two numbers are left and top, the last two are width and height. If the console refuses the paste, type <b>allow pasting</b>, press Enter and paste again.</span>
+          </li>
+          <li>
+            Check the size. This must show <b>[1920, 1080]</b>:
+            <Command text={VSCODE_CHECK} />
+          </li>
+          <li>Close the developer tools before you record.</li>
+        </ol>
+        <ul>
+          <li><b>Use a standard monitor</b> larger than 1920x1080, as for Keynote.</li>
+          <li><b>To make the code easier to read,</b> zoom in with <b>Cmd and +</b>. The window size stays the same.</li>
+        </ul>
       </section>
 
       <section>
         <h3>2. Make a short test recording</h3>
         <ol>
-          <li>In Reframed, record the slideshow window for about 5 seconds, with the microphone and, if you want it, the camera turned on.</li>
+          <li>In Reframed, record the window for about 5 seconds, with the microphone and, if you want it, the camera turned on.</li>
           <li>Reload this page. The project list on the left shows the size of each recording: it should be <b>1920x1080</b>.</li>
           <li>Extract it on the <b>Tools</b> tab, then play it in the <b>Editor</b> to check the sound and the camera. A camera that was off can't be added later.</li>
         </ol>

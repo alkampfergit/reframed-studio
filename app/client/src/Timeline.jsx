@@ -15,10 +15,9 @@ export const mergeCuts = (cuts) => {
   return out;
 };
 
-export default function Timeline({ project, duration, time, cuts, fulls, fade, hasCamera, zooms, zfade, activeZoom, onSeek, onCuts, onFulls, onFade, onZooms, onZFade, onActiveZoom, anns, activeAnn, onAnns, onActiveAnn }) {
+export default function Timeline({ project, duration, time, cuts, fulls, fade, hasCamera, zooms, zfade, activeZoom, onSeek, onCuts, onFulls, onFade, onZooms, onZFade, onActiveZoom, anns, activeAnn, onAnns, onActiveAnn, onEditAnn, sel, onSel: setSel, onSelected }) {
   const [peaks, setPeaks] = useState(null);
   const [zoom, setZoom] = useState(1);
-  const [sel, setSel] = useState(null); // {a, b} seconds
   const [width, setWidth] = useState(0);
   const [dragEnd, setDragEnd] = useState(0);
   const [msg, setMsg] = useState('');
@@ -81,19 +80,20 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
     if (e.button !== 0 || !total) return;
     setMsg('');
     const x0 = e.clientX, t0 = timeAt(x0);
-    let dragged = false;
+    let dragged = false, range = null;
     dragging.current = true;
     const move = (ev) => {
       if (!dragged && Math.abs(ev.clientX - x0) < 4) return;
       dragged = true;
       const t1 = timeAt(ev.clientX);
-      setSel({ a: Math.min(t0, t1), b: Math.max(t0, t1) });
+      range = { a: Math.min(t0, t1), b: Math.max(t0, t1) };
+      setSel(range);
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       dragging.current = false;
-      if (!dragged) { setSel(null); onSeek(t0); }
+      if (!dragged) { setSel(null); onSeek(t0); } else onSelected(range);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -177,7 +177,7 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
     if (!sel || sel.b - sel.a < 0.2) return;
     const g = { id: uid(), start: +sel.a.toFixed(3), end: +sel.b.toFixed(3), items: [] };
     onAnns([...anns, g]);
-    onActiveAnn(g.id);
+    onEditAnn(g);
     setSel(null);
   };
   const removeAnn = (id) => {
@@ -205,7 +205,7 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
       window.removeEventListener("pointermove", mv);
       window.removeEventListener("pointerup", up);
       dragging.current = false;
-      if (!moved) { onActiveAnn(g.id === activeAnn && mode === "m" ? null : g.id); if (mode === "m") onSeek(g.start); }
+      if (!moved) { if (g.id === activeAnn && mode === "m") onActiveAnn(null); else onEditAnn(g); }
     };
     window.addEventListener("pointermove", mv);
     window.addEventListener("pointerup", up);
@@ -304,7 +304,7 @@ export default function Timeline({ project, duration, time, cuts, fulls, fade, h
         <span className="muted">Annotations:</span>
         {anns.map((g) => (
           <span key={g.id} className={"chip ann" + (g.id === activeAnn ? " active" : "")}>
-            <a onClick={() => { onActiveAnn(g.id === activeAnn ? null : g.id); onSeek(g.start); }} title="Edit this group">{fmtT(g.start)} – {fmtT(g.end)} · {bandLabel(g)}</a>
+            <a onClick={() => (g.id === activeAnn ? onActiveAnn(null) : onEditAnn(g))} title="Edit this group">{fmtT(g.start)} – {fmtT(g.end)} · {bandLabel(g)}</a>
             <button title="Remove" onClick={() => removeAnn(g.id)}>✕</button>
           </span>
         ))}

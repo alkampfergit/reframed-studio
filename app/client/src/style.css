@@ -40,6 +40,7 @@ button.tab { background:transparent; color:var(--fg); border:1px solid var(--lin
 .transport { display:flex; align-items:center; gap:12px; margin-top:10px; } .transport button { margin:0; min-width:70px; }
 .transport input[type=range] { flex:1; } .transport .vol { flex-direction:row; align-items:center; gap:6px; } .transport .vol input { flex:none; width:80px; }
 .time { font-variant-numeric:tabular-nums; color:var(--muted); }
+.settabs { display:flex; gap:4px; margin-bottom:14px; } .settabs button.tab { flex:1 1 auto; padding:6px 4px; font-size:12px; }
 .settings label { margin-bottom:8px; } .corners { display:flex; gap:6px; margin-bottom:10px; }
 @media (max-width:1100px) { .editor { grid-template-columns:1fr; } }
 .bar { height:10px; background:var(--line); border-radius:5px; overflow:hidden; margin-bottom:6px; } .bar > div { height:100%; background:var(--accent); transition:width .4s linear; }
@@ -104,7 +105,7 @@ select { font:inherit; padding:5px; border-radius:6px; border:1px solid var(--li
 textarea { font:inherit; width:100%; box-sizing:border-box; border:1px solid var(--line); border-radius:6px; padding:5px; background:var(--bg); color:var(--fg); }
 
 .seqmain { grid-column:2 / -1; }
-.help { max-width:820px; } .help h2 { font-size:18px; } .help h3 { font-size:15px; margin:0 0 8px; } .help p { margin:0 0 8px; }
+.help { max-width:820px; } .help h2 { font-size:18px; } .help h3 { font-size:15px; margin:0 0 8px; } .help h4 { font-size:13px; margin:14px 0 6px; } .help p { margin:0 0 8px; }
 .help ol, .help ul { margin:0 0 8px; padding-left:22px; } .help li { margin-bottom:8px; }
 .command { display:flex; align-items:flex-start; gap:8px; margin:6px 0; } .command button { margin:0; flex:none; min-width:78px; }
 .command pre { flex:1; min-width:0; margin:0; padding:8px 10px; background:var(--bg); border:1px solid var(--line); border-radius:6px; font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; }

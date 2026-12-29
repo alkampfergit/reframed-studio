@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import Timeline from "./Timeline.jsx";
-import AnnotationLayer, { COLORS, uid } from "./Annotations.jsx";
+import AnnotationLayer, { COLORS, inGroup, uid, visibleFrom } from "./Annotations.jsx";
 
 const fmtT = (t = 0) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -44,6 +44,12 @@ function ProjectName({ project, busy, onRenamed }) {
   );
 }
 
+const TABS = [["camera", "Camera"], ["audio", "Audio"], ["annotate", "Annotate"], ["zoom", "Zoom"], ["export", "Export"]];
+const loadTab = () => {
+  try { const t = localStorage.getItem("reframed.editorTab"); if (TABS.some(([k]) => k === t)) return t; } catch {}
+  return "camera";
+};
+
 export default function Editor({ project, busy, lastJob, onRenamed, onExport, onCancel }) {
   const has = (f) => project.extracted.includes(f);
   const { width: sw, height: sh } = project.screenSize;
@@ -76,9 +82,25 @@ export default function Editor({ project, busy, lastJob, onRenamed, onExport, on
   const [activeItem, setActiveItem] = useState(null);    // id of the selected annotation item
   const [tool, setTool] = useState(null);                // rect | arrow | text while drawing a new item
   const [annStyle, setAnnStyle] = useState({ color: "#ef4444", lw: 4, fill: false, size: 0.05, bg: true });
-  const setActiveZoom = (i) => { setActiveZoomRaw(i); if (i != null) { setActiveAnnRaw(null); setTool(null); } };
-  const setActiveAnn = (id) => { setActiveAnnRaw(id); setActiveItem(null); if (id != null) setActiveZoomRaw(null); };
+  const [tab, setTabRaw] = useState(loadTab);            // which group of settings is shown on the right
+  const setTab = (t) => { setTabRaw(t); try { localStorage.setItem("reframed.editorTab", t); } catch {} };
+  // choosing a zoom or an annotation (also from the timeline) opens its tab
+  const setActiveZoom = (i) => { setActiveZoomRaw(i); if (i != null) { setActiveAnnRaw(null); setTool(null); setTab("zoom"); } };
+  const setActiveAnn = (id) => { setActiveAnnRaw(id); setActiveItem(null); if (id != null) { setActiveZoomRaw(null); setTab("annotate"); } };
+  // leaving a tab ends the editing that belongs to it, so no drawing tool stays on out of sight
+  const openTab = (t) => {
+    if (t !== "annotate") { setActiveAnn(null); setTool(null); }
+    if (t !== "zoom") setActiveZoom(null);
+    setTab(t);
+  };
   const delItemRef = useRef(() => {});
+  const [sel, setSel] = useState(null);                  // range selected on the timeline { a, b }
+  // a group is edited only while the playhead is inside it: moving away releases it, so it is not
+  // shown at other times and new drawings are not added to it
+  useEffect(() => {
+    const g = cfg?.annotations.find((x) => x.id === activeAnn);
+    if (g && !inGroup(g, time)) setActiveAnn(null);
+  }, [time, activeAnn, cfg?.annotations]);
   const [exportOpen, setExportOpen] = useState(false);
   const [ex, setEx] = useState(loadExport);
   const setExport = (k) => (e) => {
@@ -244,13 +266,19 @@ export default function Editor({ project, busy, lastJob, onRenamed, onExport, on
   const selItem = selGroup?.items.find((i) => i.id === activeItem);
   const annEditing = !playing && (selGroup || tool) ? (selGroup ? selGroup.id : "new") : null; // while editing, the whole screen is shown
   const setGroups = (fn) => setCfg((c) => ({ ...c, annotations: fn(c.annotations) }));
+  const editAnn = (g) => { audioRef.current?.pause(); setActiveAnn(g.id); seek(visibleFrom(g.start, g.end)); };
+  // while annotating, a new selection moves the playhead there and releases the group edited before
+  const selected = (r) => { if (tab === "annotate" && !playing) { setActiveAnn(null); seek(visibleFrom(r.a, r.b)); } };
   const annAdd = (item) => {
-    let gid = selGroup?.id;
-    if (!gid) { // no group yet: start one at the playhead
+    let gid = selGroup && inGroup(selGroup, time) ? selGroup.id : null;
+    if (!gid) { // no group yet: use the selected range, or start one at the playhead
       gid = uid();
-      const g = { id: gid, start: +time.toFixed(3), end: +Math.min(duration || time + 3, time + 3).toFixed(3), items: [item] };
+      const useSel = sel && sel.b - sel.a >= 0.2 && time >= sel.a && time <= sel.b;
+      const [start, end] = useSel ? [sel.a, sel.b] : [time, Math.min(duration || time + 3, time + 3)];
+      const g = { id: gid, start: +start.toFixed(3), end: +end.toFixed(3), items: [item] };
       setGroups((gs) => [...gs, g]);
       setActiveAnnRaw(gid);
+      if (useSel) setSel(null); else seek(visibleFrom(g.start, g.end));
     } else setGroups((gs) => gs.map((g) => (g.id === gid ? { ...g, items: [...g.items, item] } : g)));
     return gid;
   };
@@ -368,7 +396,8 @@ export default function Editor({ project, busy, lastJob, onRenamed, onExport, on
         />
         <Timeline project={project} duration={duration} time={time} cuts={cfg.cuts} fulls={cfg.fulls} fade={cfg.fade} hasCamera={cfg.camera !== "none"}
           zooms={cfg.zooms} zfade={cfg.zfade} activeZoom={activeZoom} onZooms={(zooms) => update({ zooms })} onZFade={(zfade) => update({ zfade })} onActiveZoom={setActiveZoom}
-          anns={cfg.annotations} activeAnn={activeAnn} onAnns={(annotations) => update({ annotations })} onActiveAnn={setActiveAnn}
+          anns={cfg.annotations} activeAnn={activeAnn} onAnns={(annotations) => update({ annotations })} onActiveAnn={setActiveAnn} onEditAnn={editAnn}
+          sel={sel} onSel={setSel} onSelected={selected}
           onSeek={seek} onCuts={(cuts) => update({ cuts })} onFulls={(fulls) => update({ fulls })} onFade={(fade) => update({ fade })} />
         <p className="muted">Click the video or press Space to play/pause, ←/→ to skip 5 s. Drag the camera to move it, drag its corner handle to resize.</p>
       </div>
@@ -381,7 +410,14 @@ export default function Editor({ project, busy, lastJob, onRenamed, onExport, on
           </span>
         </section>
         <ProjectName project={project} busy={busy} onRenamed={onRenamed} />
-        <section>
+        <div className="settabs" role="tablist" aria-label="Editor settings">
+          {TABS.map(([k, l]) => (
+            <button key={k} type="button" role="tab" aria-selected={tab === k} className={"tab" + (tab === k ? " active" : "")} onClick={() => openTab(k)}>
+              {k === "export" && exporting ? `${Math.round(lastJob.progress || 0)}%` : l}
+            </button>
+          ))}
+        </div>
+        {tab === "camera" && <section>
           <h2>Camera</h2>
           {[["none", "No camera"], ["webcam.mp4", "Original"], ["webcam_blurred.mp4", "Blurred background"]].map(([f, label]) => (
             <label key={f} className="check">
@@ -389,8 +425,8 @@ export default function Editor({ project, busy, lastJob, onRenamed, onExport, on
               {label}{f !== "none" && !has(f) && <span className="muted"> (not generated)</span>}
             </label>
           ))}
-        </section>
-        <section>
+        </section>}
+        {tab === "audio" && <section>
           <h2>Audio</h2>
           {[["original", "Original", true], ["normalized", "Normalized (LUFS)", has("mic-audio_normalized.m4a")]].map(([f, label, ok]) => (
             <label key={f} className="check">
@@ -398,8 +434,8 @@ export default function Editor({ project, busy, lastJob, onRenamed, onExport, on
               {label}{!ok && <span className="muted"> (not generated)</span>}
             </label>
           ))}
-        </section>
-        <section>
+        </section>}
+        {tab === "camera" && <section>
           <h2>Picture in picture</h2>
           <div className="corners">
             <button className="tab" onClick={() => corner(false, false)}>↖</button>
@@ -422,8 +458,8 @@ export default function Editor({ project, busy, lastJob, onRenamed, onExport, on
           )}
           <label className="check"><input type="checkbox" checked={cfg.mirror} onChange={(e) => update({ mirror: e.target.checked })} /> Mirror camera</label>
           <button className="tab" onClick={() => update({ x: defaults.x, y: defaults.y, w: defaults.w, mirror: defaults.mirror, shape: "rect", zoom: 1, fx: 0.5, fy: 0.5 })}>Reset to Reframed layout</button>
-        </section>
-        <section>
+        </section>}
+        {tab === "annotate" && <section>
           <h2>Annotations</h2>
           <div className="corners">
             {[["rect", "Rectangle"], ["arrow", "Arrow"], ["text", "Text"]].map(([k, l]) => (
@@ -433,7 +469,7 @@ export default function Editor({ project, busy, lastJob, onRenamed, onExport, on
           {selGroup ? (
             <p className="muted">Group {fmtT(selGroup.start)} – {fmtT(selGroup.end)}: {selGroup.items.length} item(s) share this duration. Pick a tool and drag on the video to add more; click an item to move or resize it.</p>
           ) : (
-            <p className="muted">Pick a tool and draw on the video (it starts a group at the playhead), or select a range on the timeline and press “Add annotation”. Items in the same group appear and disappear together.</p>
+            <p className="muted">Pick a tool and draw on the video (it starts a group at the playhead), or select a range on the timeline first and draw: the annotation lasts as long as the selection. Items in the same group appear and disappear together.</p>
           )}
           <div className="swatches">
             {COLORS.map((c) => <button key={c} className={"swatch" + (sv("color") === c ? " on" : "")} style={{ background: c }} onClick={() => setStyle({ color: c })} title={c} />)}
@@ -451,8 +487,8 @@ export default function Editor({ project, busy, lastJob, onRenamed, onExport, on
             <button className="tab" disabled={!selItem} onClick={() => annRemove(selGroup.id, selItem.id)}>Delete item</button>
             <button className="tab" disabled={!selGroup} onClick={() => setActiveAnn(null)}>Done</button>
           </div>
-        </section>
-        <section>
+        </section>}
+        {tab === "zoom" && <section>
           <h2>Screen zoom</h2>
           {editingZoom ? (
             <>
@@ -464,8 +500,8 @@ export default function Editor({ project, busy, lastJob, onRenamed, onExport, on
           ) : (
             <p className="muted">{cfg.zooms.length ? "Click ⌕ on a zoom range (or its chip) to choose the zoomed area." : "Select a range on the timeline and press “Zoom screen” (Z). The screen zooms into an area and back out; the camera stays where it is."}</p>
           )}
-        </section>
-        <section>
+        </section>}
+        {tab === "export" && <section>
           <h2>Export</h2>
           {!exportOpen && !exporting && <button disabled={busy} title={busy ? "Another job is running" : undefined} onClick={() => setExportOpen(true)}>Export…</button>}
           {exportOpen && !exporting && (
@@ -525,7 +561,7 @@ export default function Editor({ project, busy, lastJob, onRenamed, onExport, on
             </p>
           )}
           <p className="muted">Writes extracted/{project.title}/{project.exportFile} with the selected camera, audio, position, size, shape, cuts, full-screen camera ranges, screen zooms and annotations.</p>
-        </section>
+        </section>}
       </div>
     </div>
   );

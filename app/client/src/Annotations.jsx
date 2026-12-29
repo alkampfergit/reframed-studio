@@ -12,6 +12,11 @@ export const groupOpacity = (g, t) => {
   return clamp(Math.min((t - g.start) / d, (g.end - t) / d), 0, 1);
 };
 
+// Is t inside the group? (with a small tolerance, as the audio clock does not land exactly on the asked time)
+export const inGroup = (g, t) => t >= g.start - 0.05 && t <= g.end + 0.05;
+// A moment near the start of a range where a group is already fully visible
+export const visibleFrom = (start, end) => start + Math.min(0.2, (end - start) / 2);
+
 const isLight = (hex) => {
   const n = parseInt(hex.slice(1), 16);
   return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 140;
@@ -108,7 +113,7 @@ export default function AnnotationLayer({ groups, time, sw, sh, editing, selecte
   };
 
   const visible = groups
-    .map((g) => ({ g, op: g.id === editing ? 1 : groupOpacity(g, time) }))
+    .map((g) => ({ g, op: g.id === editing && inGroup(g, time) ? 1 : groupOpacity(g, time) }))
     .filter((v) => v.op > 0);
 
   const sel = editingGroup?.items.find((i) => i.id === selected);
