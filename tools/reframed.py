@@ -148,6 +148,29 @@ def cmd_blur_bg(a):
         sys.exit(rc)
 
 
+def both_sides(path):
+    """Filter that puts the voice on both sides when a stereo track has sound on one side only, else ''.
+
+    A mono microphone on the first input of an audio interface is recorded as stereo with a silent right side."""
+    import re
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-map", "0:a:0", "-af",
+                        "astats=measure_overall=none:measure_perchannel=Peak_level", "-f", "null", "-"],
+                       capture_output=True, text=True, check=True)
+    peaks = [float(v) for v in re.findall(r"Peak level dB: (\S+)", r.stderr)]
+    if len(peaks) != 2:
+        return ""
+    loud = 0 if peaks[0] >= peaks[1] else 1
+    if peaks[1 - loud] > -60 or not peaks[loud] - peaks[1 - loud] > 30:
+        return ""  # both sides have sound, or both are silent
+    print(f"{Path(path).name}: sound only on the {('left', 'right')[loud]} side, using it on both", file=sys.stderr)
+    return f"pan=stereo|c0=c{loud}|c1=c{loud}"
+
+
+def cmd_preview_audio(a):
+    fill = both_sides(a.input)
+    run(["ffmpeg", "-y", "-v", "error", "-i", a.input, "-vn", *(["-af", fill] if fill else []), "-c:a", "aac", "-b:a", "256k", a.output])
+
+
 def _loudnorm_json(stderr):
     """Extract the JSON block printed by ffmpeg's loudnorm print_format=json."""
     i = stderr.rfind("{")
@@ -161,9 +184,11 @@ def cmd_normalize_audio(a):
         src = src / "mic-audio.m4a"
     dst = Path(a.output) if a.output else src.with_name(src.stem + "_normalized.m4a")
     target = f"I={a.lufs}:TP={a.true_peak}:LRA={a.lra}"
+    fill = "" if a.keep_channels else both_sides(src)
+    fill += "," if fill else ""  # before measuring: the same voice on two sides is 3 LU louder than on one
     # pass 1: measure
     cmd = ["ffmpeg", "-hide_banner", "-nostats", "-i", str(src), "-af",
-           f"loudnorm={target}:print_format=json", "-f", "null", "-"]
+           f"{fill}loudnorm={target}:print_format=json", "-f", "null", "-"]
     print("+", " ".join(cmd), file=sys.stderr)
     m = _loudnorm_json(subprocess.run(cmd, capture_output=True, text=True, check=True).stderr)
     print(f"measured: {m['input_i']} LUFS, TP {m['input_tp']} dB, LRA {m['input_lra']}", file=sys.stderr)
@@ -171,7 +196,7 @@ def cmd_normalize_audio(a):
         print(json.dumps(m, indent=2))
         return
     # pass 2: apply with measured values (linear = no dynamic compression when possible)
-    af = (f"loudnorm={target}:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+    af = (f"{fill}loudnorm={target}:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
           f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:"
           f"offset={m['target_offset']}:linear=true:print_format=summary")
     run(["ffmpeg", "-y", "-hide_banner", "-i", str(src), "-af", af, "-ar", "48000",
@@ -539,12 +564,17 @@ def cmd_compose(a):
             g.append(f"{prev}[ia{k}]overlay=enable='between(t,{gs:.3f},{ge:.3f})'{out_l}")
             prev = out_l
     n = len(pieces)
+    mic = f"{ai}:a"
+    fill = "" if a.keep_channels else both_sides(audio)
+    if fill:  # a normalized file made one-sided keeps its loudness: the same voice on two sides is 3 dB louder
+        g.append(f"[{ai}:a]{fill}{',volume=-3.01dB' if a.audio else ''}[mic]")
+        mic = "[mic]"
     if simple:
-        vlabel, amap = "[vfull]", f"{ai}:a"
+        vlabel, amap = "[vfull]", mic
     else:
         if n_pip:
             g.append(f"[vfull]split={n_pip}" + "".join(f"[vp{i}]" for i in range(n_pip)))
-        g.append(f"[{ai}:a]asplit={n}" + "".join(f"[as{i}]" for i in range(n)))
+        g.append(("[mic]" if fill else f"[{ai}:a]") + f"asplit={n}" + "".join(f"[as{i}]" for i in range(n)))
         ip = ih = it = 0
         for k, (pa, pb, mode, wst, wl) in enumerate(pieces):
             if mode == "pip":
@@ -627,7 +657,8 @@ def cmd_join(a):
         for i, (f, d) in enumerate(zip(frms, lengths)):
             mic = f / "mic-audio.m4a"  # a recording without a microphone track becomes silence
             inputs += ["-i", str(mic)] if mic.exists() else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
-            g.append(f"[{i}:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration={d:.6f},asetpts=PTS-STARTPTS[a{i}]")
+            fill = both_sides(mic) if mic.exists() else ""
+            g.append(f"[{i}:a]{fill + ',' if fill else ''}aresample=48000,aformat=channel_layouts=stereo,apad,atrim=duration={d:.6f},asetpts=PTS-STARTPTS[a{i}]")
         g.append("".join(f"[a{i}]" for i in range(len(frms))) + f"concat=n={len(frms)}:v=0:a=1[a]")
         run_progress(["ffmpeg", "-y", "-hide_banner", "-v", "error", "-nostats", "-progress", "pipe:1", *inputs, "-filter_complex", ";".join(g),
                       "-map", "[a]", "-c:a", "alac", str(out / "mic-audio.m4a")], total, len(videos) * 20, 100)
@@ -676,8 +707,12 @@ def main():
     s.add_argument("--true-peak", type=float, default=-1.5, help="true peak ceiling in dBTP")
     s.add_argument("--lra", type=float, default=11.0, help="loudness range target")
     s.add_argument("--measure-only", action="store_true", help="only print measured loudness as JSON")
+    s.add_argument("--keep-channels", action="store_true", help="leave a one-sided recording on one side")
     s.set_defaults(f=cmd_normalize_audio)
+    s = sp.add_parser("preview-audio", help="AAC copy of a microphone track for the browser")
+    s.add_argument("input"); s.add_argument("output"); s.set_defaults(f=cmd_preview_audio)
     s = sp.add_parser("compose"); s.add_argument("frm"); s.add_argument("-o", "--output")
+    s.add_argument("--keep-channels", action="store_true", help="leave a one-sided recording on one side")
     s.add_argument("--audio", help="alternate audio file, e.g. mic-audio_normalized.m4a")
     s.add_argument("--webcam", help="alternate webcam file, e.g. webcam_blurred.mp4")
     s.add_argument("--no-webcam", action="store_true", help="screen + audio only")

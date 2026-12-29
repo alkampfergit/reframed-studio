@@ -121,20 +121,21 @@ app.get("/api/projects", (_req, res) => {
 });
 
 // Browser-playable copy of the original mic track: Reframed records ALAC, which Chrome/Firefox
-// cannot play. Transcoded once to AAC (no gain change) and cached in extracted/<project>/.preview/.
+// cannot play. Transcoded once to AAC (no gain change; a one-sided
+// recording is put on both sides, like in the export) and cached in extracted/<project>/.preview/.
 app.get("/api/preview-audio/:project", (req, res) => {
   const project = req.params.project;
   if (!frmDirs().some((d) => stem(d) === project)) return res.status(404).end();
   const src = path.join(folder(project), "mic-audio.m4a");
   if (!fs.existsSync(src)) return res.status(404).json({ error: "run extract first" });
-  let dst = path.join(folder(project), ".preview", "mic-audio.m4a");
+  let dst = path.join(folder(project), ".preview", "mic-audio_both.m4a");
   if (fs.existsSync(dst) && fs.statSync(dst).mtimeMs >= fs.statSync(src).mtimeMs) return res.sendFile(dst);
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   let tmp = dst + ".tmp.m4a";
-  const ff = spawn("ffmpeg", ["-y", "-v", "error", "-i", src, "-vn", "-c:a", "aac", "-b:a", "256k", tmp]);
-  ff.on("error", () => res.status(500).json({ error: "ffmpeg not found" }));
+  const ff = spawn(PYTHON, ["-I", CLI, "preview-audio", src, tmp]);
+  ff.on("error", () => res.status(500).json({ error: "python not found" }));
   ff.on("close", () => {
-    dst = path.join(folder(project), ".preview", "mic-audio.m4a"); // the project may have been renamed meanwhile
+    dst = path.join(folder(project), ".preview", "mic-audio_both.m4a"); // the project may have been renamed meanwhile
     tmp = dst + ".tmp.m4a";
     if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) return res.status(500).json({ error: "transcode failed" });
     fs.renameSync(tmp, dst);

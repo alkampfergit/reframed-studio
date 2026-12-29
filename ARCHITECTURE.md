@@ -41,6 +41,8 @@ Plain Python 3.9, standard library only, except `blur-bg` (imports cv2/mediapipe
   smoothing/feather -> blur on a 1/4-size frame -> `cv2.blendLinear` -> raw frames piped to ffmpeg
   (`h264_videotoolbox`). Output frame rate = source *average* frame rate (webcam is VFR).
 - `normalize-audio`: two-pass ffmpeg `loudnorm` (default -14 LUFS, -1.5 dBTP, LRA 11).
+- `both_sides`: a stereo mic track with one silent side is put on both sides in `normalize-audio`, `compose`, `join` and
+  the browser preview (`--keep-channels` turns it off for the first two).
 - `compose`: builds one ffmpeg `-filter_complex` graph:
   1. screen `[0:v]` -> optional `fps=N` first (fewer frames for everything after it)
   2. camera `[1:v]` -> optional `crop` (zoom / focus point; square when circle) -> `scale` -> optional `hflip`

@@ -70,6 +70,7 @@ Keynote slideshow or a Visual Studio Code window.
 2. **Tools tab → Blur background** (optional). Creates a blurred copy of the webcam.
 3. **Tools tab → Normalize** (optional). Creates a loudness-normalized copy of the microphone.
    Use the two players to compare original and normalized.
+   A microphone recorded on one side only is put on both sides, here and in the export.
 4. **Editor tab.**
    - Choose the camera (none, original, blurred) and the audio (original, normalized).
    - Give the project a name (optional, see below).
