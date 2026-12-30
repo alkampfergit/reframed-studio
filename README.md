@@ -81,6 +81,8 @@ Keynote slideshow or a Visual Studio Code window.
 5. **Export…** Pick resolution, frame rate, format and quality, then start. The result is
    `extracted/<project>/composed.mp4`, or `extracted/<name>/<name>.mp4` when the project has a name.
 
+New recordings appear in the project list after pressing **↻ Refresh** above it; there is no need to reload the page.
+
 Every recording or sequence is its own project. Edits are saved automatically after each change (**Save** or ⌘S
 saves at once, the text next to the button shows the state), so you can close the browser and continue later.
 
@@ -91,7 +93,8 @@ name, which the project list shows in small text. Empty the field and press **Re
 ### Sequences (several recordings in one video)
 
 1. **Sequence tab.** Lists every recording, oldest first by default (the capture date). Tick the ones to
-   include and drag them, or use the ↑/↓ buttons, to set the order.
+   include (**Select all** / **Unselect all** change every tick at once) and drag them, or use the ↑/↓ buttons,
+   to set the order.
 2. **Create sequence** joins them into a new project, `Sequence-<date>-<time>.frm`. The video is copied, not
    re-encoded, so this takes seconds.
 3. **Open in Editor** and edit the whole sequence like any other recording, then export it once. The strip above

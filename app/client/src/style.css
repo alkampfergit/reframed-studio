@@ -110,6 +110,8 @@ textarea { font:inherit; width:100%; box-sizing:border-box; border:1px solid var
 .command { display:flex; align-items:flex-start; gap:8px; margin:6px 0; } .command button { margin:0; flex:none; min-width:78px; }
 .command pre { flex:1; min-width:0; margin:0; padding:8px 10px; background:var(--bg); border:1px solid var(--line); border-radius:6px; font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .seqwrap { max-width:980px; }
+.asidehead { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; } .asidehead h2 { margin:0; }
+.seqselect { display:flex; gap:6px; margin-bottom:10px; }
 .seqlist { display:flex; flex-direction:column; gap:6px; margin-bottom:10px; }
 .seqrow { display:flex; align-items:center; gap:10px; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; cursor:grab; }
 .seqrow.off { opacity:.5; }

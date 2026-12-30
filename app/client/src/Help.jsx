@@ -75,7 +75,7 @@ export default function Help() {
         <h3>2. Make a short test recording</h3>
         <ol>
           <li>In Reframed, record the window for about 5 seconds, with the microphone and, if you want it, the camera turned on.</li>
-          <li>Reload this page. The project list on the left shows the size of each recording: it should be <b>1920x1080</b>.</li>
+          <li>Press <b>Refresh</b> above the project list on the left. The list shows the size of each recording: it should be <b>1920x1080</b>.</li>
           <li>Extract it on the <b>Tools</b> tab, then play it in the <b>Editor</b> to check the sound and the camera. A camera that was off can't be added later.</li>
         </ol>
       </section>

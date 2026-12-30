@@ -16,6 +16,8 @@ export default function App() {
   const [jobs, setJobs] = useState([]);
   const [openJob, setOpenJob] = useState(null);
   const [error, setError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState("");
   const [preview, setPreview] = useState(null);
   const [view, setView] = useState("editor");
   const [opts, setOpts] = useState({ strength: 51, threshold: 0.5, smooth: 0.5, segScale: 0.25, useBlurred: true, useNormalized: true, lufs: -14, truePeak: -1.5, lra: 11, measureOnly: false });
@@ -23,18 +25,27 @@ export default function App() {
   const loadProjects = () =>
     api("/api/projects").then((p) => {
       setProjects(p);
-      setSel((s) => s ?? p[0]?.name ?? null);
+      setSel((s) => (p.some((x) => x.name === s) ? s : p[0]?.name ?? null)); // the selected one may be gone from disk
     });
   useEffect(() => { loadProjects(); }, []);
+  const refresh = async () => {
+    setRefreshing(true);
+    setRefreshError("");
+    try { await loadProjects(); } catch { setRefreshError("The folder could not be read. Is the server running?"); }
+    setRefreshing(false);
+  };
 
-  // poll jobs while any is running
+  // poll jobs, and reload the projects once for every job that ended. Compare ended jobs instead of waiting to
+  // see one "running": a quick job (extract) can start and end between two polls.
+  const ended = useRef(new Set());
   useEffect(() => {
     const t = setInterval(async () => {
       const list = await api("/api/jobs");
-      setJobs((prev) => {
-        if (prev.some((j) => j.status === "running") && list.every((j) => j.status !== "running")) loadProjects();
-        return list;
-      });
+      setJobs(list);
+      const fresh = list.filter((j) => j.endedAt).map((j) => `${j.id}-${j.endedAt}`).filter((k) => !ended.current.has(k));
+      if (!fresh.length) return;
+      await loadProjects();
+      fresh.forEach((k) => ended.current.add(k)); // only after a successful reload, so a failed one is retried
     }, 1000);
     return () => clearInterval(t);
   }, []);
@@ -66,7 +77,11 @@ export default function App() {
         {busy && <span className="muted">job running…</span>}
       </header>
       <aside>
-        <h2>Projects</h2>
+        <div className="asidehead">
+          <h2>Projects</h2>
+          <button className="tab" title="Look for new or removed recordings in the folder" disabled={refreshing} onClick={refresh}>{refreshing ? "Refreshing…" : "↻ Refresh"}</button>
+        </div>
+        {refreshError && <p className="error">{refreshError}</p>}
         {projects.map((p) => (
           <button key={p.name} className={"proj" + (p.name === sel ? " active" : "")} onClick={() => setSel(p.name)}>
             <b>{p.title}</b>

@@ -42,6 +42,7 @@ export default function Sequence({ projects: all, busy, job, onRun, onCancel, on
     set(next);
   };
   const toggle = (name) => set(rows.map((r) => (r.name === name ? { ...r, include: !r.include } : r)));
+  const setAll = (include) => set(rows.map((r) => ({ ...r, include })));
   const dateOrder = () => set([...rows].sort((a, b) => Date.parse(byName[a.name].createdAt) - Date.parse(byName[b.name].createdAt)));
 
   const picked = rows.filter((r) => r.include);
@@ -59,6 +60,10 @@ export default function Sequence({ projects: all, busy, job, onRun, onCancel, on
           Tick the recordings to include and drag them (or use the arrows) into the order they should play. New recordings are added at the bottom.
           {" "}Default order: oldest recording first. {saved ? "Order saved." : "Saving…"}
         </p>
+        <div className="seqselect">
+          <button className="tab" disabled={picked.length === rows.length} onClick={() => setAll(true)}>Select all</button>
+          <button className="tab" disabled={!picked.length} onClick={() => setAll(false)}>Unselect all</button>
+        </div>
         <div className="seqlist">
           {rows.map((r, i) => {
             const p = byName[r.name];
